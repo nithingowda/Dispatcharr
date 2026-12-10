@@ -29,6 +29,7 @@ from apps.output.dummy_epg import (
     resolve_channel_parse_name,
 )
 from apps.output.epg import generate_epg
+from apps.output.drm_relay import relay_origin, relay_playlist_entry
 from apps.vod.image_proxy import (
     is_proxyable_image_url,
     prefer_relation_artwork,
@@ -186,6 +187,9 @@ def generate_m3u(request, profile_name=None, user=None):
     drm_profile = drm_default_profile()
     content_cache_key = f"m3u_content:{cache_params}:drm={drm_profile.pk if drm_profile else 0}"
 
+    drm_relay_origin = relay_origin() if drm_profile and user is None else None
+    if drm_relay_origin:
+        content_cache_key += f":relay={get_client_ip(request)}"
     cached_content = cache.get(content_cache_key)
     if cached_content:
         logger.debug("Serving M3U from cache")
@@ -333,6 +337,10 @@ def generate_m3u(request, profile_name=None, user=None):
     channel_count = 0
     for channel in channels:
         drm = drm_source(channel, drm_profile, allowed_m3u_profiles) if allow_drm_urls else None
+        if drm is not None and drm_relay_origin:
+            drm = relay_playlist_entry(request, request_origin, drm, drm_relay_origin)
+            if drm is None:
+                continue
         direct_provider_url = None
         direct_stream_is_catchup = False
         direct_stream_catchup_days = 0
