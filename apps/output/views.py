@@ -13,7 +13,7 @@ from dispatcharr.utils import get_client_ip, network_access_allowed
 from django.utils import timezone as django_timezone
 from datetime import datetime, timedelta, timezone as dt_timezone
 import time
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlparse, urlsplit
 from ipaddress import ip_address
 import base64
 import logging
@@ -108,6 +108,50 @@ def _direct_m3u_provider_url(streams, allowed_m3u_profiles):
     if stream and stream.url:
         return (stream.url, *_catchup(stream, stream.m3u_account))
     return None, False, 0
+
+def _standard_m3u_catchup_template(stream, live_url):
+    """Resolve an explicit replay URL for an already-direct provider stream."""
+    from apps.m3u.models import M3UAccount
+
+    account = stream.m3u_account
+    if not account or not account.is_active or account.account_type != M3UAccount.Types.STADNARD:
+        return "", 0
+    if stream.url != live_url:
+        return "", 0
+
+    properties = stream.custom_properties or {}
+    source = properties.get("catchup-source")
+    if not isinstance(source, str) or "{utc}" not in source:
+        return "", 0
+    source = source.strip()
+    remainder = source.replace("{utc}", "")
+    if any(char in remainder for char in '{}"<>') or any(char.isspace() for char in source):
+        return "", 0
+
+    try:
+        replay = urlsplit(source)
+        live = urlsplit(live_url)
+        if (
+            replay.scheme not in ("http", "https")
+            or not replay.hostname
+            or (replay.scheme, replay.hostname, replay.port)
+            != (live.scheme, live.hostname, live.port)
+            or replay.username is not None
+            or replay.fragment
+        ):
+            return "", 0
+    except ValueError:
+        return "", 0
+
+    for key in ("timeshift", "tvg-rec", "catchup-days"):
+        try:
+            days = int(str(properties.get(key, "")).strip())
+        except ValueError:
+            continue
+        if days > 0:
+            return source, min(days, 30)
+    return "", 0
+
 
 def m3u_endpoint(request, profile_name=None, user=None):
     logger.debug("m3u_endpoint called: method=%s, profile=%s", request.method, profile_name)
@@ -393,7 +437,17 @@ def generate_m3u(request, profile_name=None, user=None):
         # provider URL, channel rollup for /live/ (same as XC tv_archive),
         # nothing for the proxy fallback.
         catchup_attrs = ""
-        if catchup_allowed and drm is None:
+        direct_live_url = drm[0] if drm is not None else direct_provider_url
+        if catchup_allowed and not is_xc_request and direct_live_url:
+            for stream in channel.streams.all():
+                replay_url, archive_days = _standard_m3u_catchup_template(stream, direct_live_url)
+                if replay_url:
+                    catchup_attrs = (
+                        f'catchup="default" catchup-days="{archive_days}" '
+                        f'catchup-source="{replay_url}" '
+                    )
+                    break
+        if not catchup_attrs and catchup_allowed and drm is None:
             catchup_days = 0
             if use_direct_urls:
                 if direct_provider_url and direct_stream_is_catchup:
