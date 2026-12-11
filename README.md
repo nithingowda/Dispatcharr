@@ -143,19 +143,11 @@ DRM Passthrough lets a compatible player open the provider's original live strea
 
 **M3U** exports the original manifest URL and DRM directives for eligible live channels. **Xtream Codes** passthrough is available to admin accounts on eligible live channels. Playback depends on the player's support for the provider's DRM and playback directives.
 
-### Optional JioTV Go Widevine relay
+### Widevine license relay
 
-To serve JioTV Go live DASH manifests, encrypted segments, and Widevine license requests through Dispatcharr, keep DRM Passthrough enabled and set this environment variable on the Dispatcharr web service:
+For supported Widevine entries, Dispatcharr replaces the imported license URL with its own `/key?stream=…` URL in M3U and Xtream metadata. The signed stream reference selects the provider’s stored license URL. Dispatcharr forwards the binary challenge and response through the existing **Streams** network policy. The manifest URL remains the provider’s URL.
 
-```yaml
-environment:
-  DISPATCHARR_JIOTV_DRM_RELAY_URL: https://jiotv.example.com
-```
-
-Use the JioTV Go base URL shown in the imported live and license URLs, including any path prefix. Restart Dispatcharr and refresh your exported M3U playlist or Xtream channel list. Matching JioTV Go live streams will use signed relay URLs on the Dispatcharr hostname. These URLs use the existing **Streams** network access rules and should be shared only with intended viewers.
-
-The relay forwards the license challenge and response without decrypting media. The player needs Widevine support and must consume the license metadata. The relay applies to live playback in M3U and Xtream exports. Existing catch-up URLs and dashboard previews continue to use their current playback paths.
-
+The relay accepts plain HTTP(S) license URLs with public destinations. Other license formats retain their original directives. Playback still requires a Widevine-capable player that uses the license metadata.
 
 ## 🤝 Want to Contribute?
 

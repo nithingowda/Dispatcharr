@@ -1,14 +1,11 @@
 from django.urls import path, include
 
 from apps.proxy import stats_views
-from apps.proxy.drm_relay import drm_relay
 from apps.proxy.live_proxy.output.hls.views import hls_playlist, hls_segment
 
 app_name = 'proxy'
 
 urlpatterns = [
-    path('drm/<str:token>', drm_relay, name='drm_relay'),
-    path('drm/<str:token>/<path:tail>', drm_relay, name='drm_relay_asset'),
     path('stats/', stats_views.combined_stats, name='combined_stats'),
     path('ts/', include('apps.proxy.live_proxy.urls')),
     path('catchup/', include('apps.timeshift.urls')),

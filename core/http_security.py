@@ -251,6 +251,35 @@ def get_ssrf_safe(
     and HTTP responses including error statuses, are not retried on another
     address.
     """
+    return _request_ssrf_safe(
+        url, timeout=timeout, allow_private=allow_private, allow_loopback=allow_loopback,
+        stream=stream, headers=headers, session=session,
+    )
+
+
+def post_ssrf_safe(
+    url: str,
+    *,
+    body: bytes,
+    timeout: float | tuple[float, float] = 15,
+    stream: bool = False,
+    headers: dict[str, str] | None = None,
+):
+    """POST to a validated public address without following redirects."""
+    return _request_ssrf_safe(url, body=body, timeout=timeout, stream=stream, headers=headers)
+
+
+def _request_ssrf_safe(
+    url: str,
+    *,
+    body: bytes | None = None,
+    timeout: float | tuple[float, float] = 15,
+    allow_private: bool = False,
+    allow_loopback: bool = False,
+    stream: bool = False,
+    headers: dict[str, str] | None = None,
+    session: Any | None = None,
+):
     validated_ips = _dedupe_ips(
         validate_outbound_http_url(
             url,
@@ -282,6 +311,11 @@ def get_ssrf_safe(
             with _private_session(session) as sess:
                 if pin_tls:
                     _pin_tls_hostname(sess, sni_hostname)
+                if body is not None:
+                    return sess.post(
+                        pinned_url, data=body, timeout=timeout, allow_redirects=False,
+                        stream=stream, headers=req_headers, **extra_kwargs,
+                    )
                 return sess.get(
                     pinned_url,
                     timeout=timeout,

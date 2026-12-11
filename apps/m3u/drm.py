@@ -1,4 +1,5 @@
 import re
+from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 #It checks whether DRM passthrough is enabled and whether the default and channel stream profiles allow it. It then returns the original provider URL and #KODIPROP DRM directives from the same stream, while respecting the user’s allowed M3U profiles.
@@ -37,6 +38,13 @@ def drm_directives(properties):
     return []
 
 
+class DRMSource(NamedTuple):
+    url: str
+    directives: list[str]
+    properties: dict
+    stream_id: int
+
+
 def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=None):
     """Return the provider URL, player directives, and metadata for the selected source."""
     if default_profile is None:
@@ -68,13 +76,13 @@ def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=No
         if url and url.startswith(("http://", "https://")):
             directives = drm_directives(properties)
             if directives:
-                return url, directives, properties
+                return DRMSource(url, directives, properties, stream.pk)
         return None
     return None
 
 def browser_drm_source(drm):
     """Translate a Widevine DASH source into browser preview settings."""
-    manifest_url, directives, _ = drm
+    manifest_url, directives, _ = drm[:3]
     prefix = "#KODIPROP:inputstream.adaptive."
     properties = dict(line[len(prefix):].split("=", 1) for line in directives if "=" in line)
     if properties.get("license_type") != "com.widevine.alpha":

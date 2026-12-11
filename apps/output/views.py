@@ -443,7 +443,7 @@ def generate_m3u(request, profile_name=None, user=None):
         # a separate provider replay template for standard M3U sources.
         catchup_attrs = ""
         if catchup_allowed and drm is not None and not is_xc_request:
-            live_url, _, properties = drm
+            live_url, _, properties = drm[:3]
             catchup_attrs = _provider_catchup_attributes(live_url, properties)
         elif use_provider_catchup:
             catchup_attrs = _standard_m3u_catchup_attributes(channel.streams.all())
@@ -495,7 +495,7 @@ def generate_m3u(request, profile_name=None, user=None):
             stream_url = f"{_stream_url_prefix}{channel.uuid}{proxy_qs_suffix}"
 
         if drm is not None:
-            stream_url, directives, _ = relay_drm_source(_base_url, drm)
+            stream_url, directives, _ = relay_drm_source(_base_url, drm)[:3]
             extinf_line += "\n".join(directives) + "\n"
         m3u_lines.append(extinf_line + stream_url + "\n")
 

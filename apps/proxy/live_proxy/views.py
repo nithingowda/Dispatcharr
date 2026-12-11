@@ -1214,11 +1214,7 @@ def stream_xc(request, username, password, channel_id):
                         return _stream_limit_response(user)
                     if ChannelService.is_channel_unavailable_for_new_clients(media_id):
                         return _channel_stopping_response()
-                    from apps.proxy.drm_relay import relay_drm_source
-                    from core.utils import build_absolute_uri_with_port
-
-                    origin = build_absolute_uri_with_port(request, "")
-                    response = HttpResponseRedirect(relay_drm_source(origin, drm)[0])
+                    response = HttpResponseRedirect(drm[0])
                     response["Cache-Control"] = "private, no-store"
                     return response
 
