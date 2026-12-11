@@ -78,10 +78,10 @@ class DRMRelayTests(SimpleTestCase):
         )
         upstream = MagicMock(status_code=200, url="https://provider.example/live/entry.mpd")
         upstream.iter_content.return_value = [
-            b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Location>next.mpd</Location>'
-            b'<Period><BaseURL>/segments/</BaseURL><ContentProtection '
-            b'schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>'
-            b'</Period></MPD>'
+            b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013">'
+            b'<Location>next.mpd</Location><Period><BaseURL>/segments/</BaseURL><ContentProtection '
+            b'schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed">'
+            b'<cenc:pssh>AAECAw==</cenc:pssh></ContentProtection></Period></MPD>'
         ]
         fetch.return_value.__enter__.return_value = upstream
 
@@ -89,6 +89,9 @@ class DRMRelayTests(SimpleTestCase):
         parsed = urlsplit(relayed.url)
         response = widevine_manifest(self.factory.get(parsed.path + "?" + parsed.query))
         self.assertEqual(response.status_code, 200)
+        self.assertIn(b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"', response.content)
+        self.assertIn(b"<cenc:pssh>AAECAw==</cenc:pssh>", response.content)
+        self.assertIn(b"<dashif:Laurl>", response.content)
         root = ElementTree.fromstring(response.content)
         self.assertEqual(root.findtext("{*}BaseURL"), upstream.url)
         self.assertEqual(root.findtext(".//{*}Period/{*}BaseURL"), "/segments/")

@@ -20,11 +20,20 @@ from dispatcharr.utils import network_access_allowed
 SALT = "dispatcharr.widevine-license"
 LICENSE_LIMIT = 128 * 1024
 MANIFEST_LIMIT = 2 * 1024 * 1024
+DASH = "urn:mpeg:dash:schema:mpd:2011"
 DASHIF = "urn:dashif:dash264:2011"
+CENC = "urn:mpeg:cenc:2013"
 WIDEVINE_UUID = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
 KEY_DIRECTIVE = "#KODIPROP:inputstream.adaptive.license_key="
 WIDEVINE_TYPE = "#KODIPROP:inputstream.adaptive.license_type=com.widevine.alpha"
 DASH_DIRECTIVE = "#KODIPROP:inputstream.adaptive.manifest_type="
+
+
+# Some DASH parsers compare literal element names (for example, "MPD").
+# Keep DASH in the default namespace instead of emitting ns0:MPD.
+ElementTree.register_namespace("", DASH)
+ElementTree.register_namespace("dashif", DASHIF)
+ElementTree.register_namespace("cenc", CENC)
 
 
 def _trusted_private_origin():
