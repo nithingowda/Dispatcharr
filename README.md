@@ -147,7 +147,7 @@ DRM Passthrough lets a compatible player open the provider's original live strea
 
 For supported Widevine entries, Dispatcharr replaces the imported license URL with its own `/key?stream=…` URL in M3U and Xtream metadata. The signed stream reference selects the provider’s stored license URL. Dispatcharr forwards the binary challenge and response through the existing **Streams** network policy. Dispatcharr also serves supported DASH manifests at `/manifest.mpd?stream=…`. Manifest refreshes and license requests use Dispatcharr URLs, while the player still fetches encrypted media segments from the provider.
 
-The relay accepts plain HTTP(S) license URLs with public destinations. Other license formats retain their original directives. Playback still requires a Widevine-capable player that uses the license metadata.
+The relay accepts plain HTTP(S) license URLs with public destinations. For a provider whose hostname resolves to your LAN, enter its origin under **Settings → Streaming → DRM Settings → Trusted DRM upstream origin**. This exception applies only to that exact scheme, hostname, and port. Other license formats retain their original directives. Playback still requires a Widevine-capable player that uses the license metadata.
 
 ## 🤝 Want to Contribute?
 

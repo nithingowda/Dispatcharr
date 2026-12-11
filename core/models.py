@@ -546,6 +546,7 @@ class CoreSettings(models.Model):
             "default_user_agent": None,
             "default_stream_profile": None,
             "drm_passthrough": False,
+            "drm_trusted_origin": "",
             "m3u_hash_key": "",
             "default_output_format": "mpegts",
             "hdhr_output_profile_id": None,

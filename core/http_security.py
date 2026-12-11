@@ -257,16 +257,33 @@ def get_ssrf_safe(
     )
 
 
+def http_origin(url: str) -> tuple[str, str, int] | None:
+    """Return the HTTP origin with its effective port."""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            return None
+        default_port = 443 if parsed.scheme == "https" else 80
+        return parsed.scheme, parsed.hostname, parsed.port or default_port
+    except ValueError:
+        return None
+
+
 def post_ssrf_safe(
     url: str,
     *,
     body: bytes,
     timeout: float | tuple[float, float] = 15,
     stream: bool = False,
+    trusted_private_origin: tuple[str, str, int] | None = None,
     headers: dict[str, str] | None = None,
 ):
-    """POST to a validated public address without following redirects."""
-    return _request_ssrf_safe(url, body=body, timeout=timeout, stream=stream, headers=headers)
+    """POST to a validated address without following redirects."""
+    allow_private = trusted_private_origin is not None and http_origin(url) == trusted_private_origin
+    return _request_ssrf_safe(
+        url, body=body, timeout=timeout, allow_private=allow_private,
+        stream=stream, headers=headers,
+    )
 
 
 def _request_ssrf_safe(
@@ -343,6 +360,7 @@ def get_with_validated_redirects(
     timeout: float | tuple[float, float] = 15,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
     allow_private: bool = False,
+    trusted_private_origin: tuple[str, str, int] | None = None,
     allow_loopback: bool = False,
     stream: bool = False,
     headers: dict[str, str] | None = None,
@@ -361,10 +379,11 @@ def get_with_validated_redirects(
     current_url = url
 
     for _ in range(max_redirects + 1):
+        trusted_hop = trusted_private_origin is not None and http_origin(current_url) == trusted_private_origin
         response = get_ssrf_safe(
             current_url,
             timeout=timeout,
-            allow_private=allow_private,
+            allow_private=allow_private or trusted_hop,
             allow_loopback=allow_loopback,
             stream=stream,
             headers=headers,

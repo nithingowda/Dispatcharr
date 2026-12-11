@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Stack, Switch, Text } from '@mantine/core';
+import { Button, Group, Stack, Switch, Text, TextInput } from '@mantine/core';
 import ConfirmationDialog from '../../ConfirmationDialog.jsx';
 import useSettingsStore from '../../../store/settings.jsx';
 import useStreamProfilesStore from '../../../store/streamProfiles.jsx';
@@ -12,6 +12,7 @@ export default function DrmSettingsForm() {
   const profiles = useStreamProfilesStore((state) => state.profiles);
   const [saving, setSaving] = useState(false);
   const [confirmEnable, setConfirmEnable] = useState(false);
+  const [originDraft, setOriginDraft] = useState(null);
   const values = parseGroupSettings(settings, STREAM_GROUP);
   const profile = profiles.find(
     ({ id }) => String(id) === String(values.default_stream_profile)
@@ -22,6 +23,39 @@ export default function DrmSettingsForm() {
     setSaving(true);
     try {
       await saveGroupSettings(settings, STREAM_GROUP, { drm_passthrough: enabled });
+    } catch {
+      // The settings API displays the error notification.
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const savedOrigin = values.drm_trusted_origin || '';
+  const origin = originDraft ?? savedOrigin;
+  const trimmedOrigin = origin.trim();
+  let invalidOrigin = false;
+  if (trimmedOrigin) {
+    try {
+      const parsed = new URL(trimmedOrigin);
+      invalidOrigin =
+        !['http:', 'https:'].includes(parsed.protocol) ||
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== '/' ||
+        parsed.search ||
+        parsed.hash;
+    } catch {
+      invalidOrigin = true;
+    }
+  }
+
+  const saveOrigin = async () => {
+    setSaving(true);
+    try {
+      await saveGroupSettings(settings, STREAM_GROUP, {
+        drm_trusted_origin: trimmedOrigin,
+      });
+      setOriginDraft(null);
     } catch {
       // The settings API displays the error notification.
     } finally {
@@ -45,6 +79,23 @@ export default function DrmSettingsForm() {
           }
         }}
       />
+      <TextInput
+        label="Trusted DRM upstream origin"
+        description="Allow this provider to resolve to a LAN address for manifest and license requests. Leave blank for public providers."
+        placeholder="https://provider.example"
+        error={invalidOrigin ? 'Enter a scheme and hostname, with an optional port.' : null}
+        value={origin}
+        onChange={(event) => setOriginDraft(event.currentTarget.value)}
+      />
+      <Group>
+        <Button
+          disabled={Boolean(invalidOrigin || trimmedOrigin === savedOrigin)}
+          loading={saving}
+          onClick={saveOrigin}
+        >
+          Save trusted origin
+        </Button>
+      </Group>
       <ConfirmationDialog
         opened={confirmEnable && Boolean(supported)}
         onClose={() => setConfirmEnable(false)}

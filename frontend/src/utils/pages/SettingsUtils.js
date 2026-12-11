@@ -29,6 +29,7 @@ const GROUP_CONFIG = {
       default_user_agent: { type: 'id' },
       default_stream_profile: { type: 'id' },
       drm_passthrough: { type: 'bool', default: false },
+      drm_trusted_origin: { type: 'string', default: '' },
       m3u_hash_key: { type: 'm3u_hash_key', default: [] },
       default_output_format: { type: 'string', default: 'mpegts' },
       hdhr_output_profile_id: { type: 'id' },

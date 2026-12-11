@@ -12,7 +12,8 @@ from django.views.decorators.http import require_POST, require_safe
 
 from apps.channels.models import Stream
 from apps.m3u.drm import drm_default_profile, drm_directives
-from core.http_security import get_with_validated_redirects, post_ssrf_safe
+from core.http_security import get_with_validated_redirects, http_origin, post_ssrf_safe
+from core.models import CoreSettings
 from core.utils import build_absolute_uri_with_port
 from dispatcharr.utils import network_access_allowed
 
@@ -24,6 +25,20 @@ WIDEVINE_UUID = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
 KEY_DIRECTIVE = "#KODIPROP:inputstream.adaptive.license_key="
 WIDEVINE_TYPE = "#KODIPROP:inputstream.adaptive.license_type=com.widevine.alpha"
 DASH_DIRECTIVE = "#KODIPROP:inputstream.adaptive.manifest_type="
+
+
+def _trusted_private_origin():
+    value = CoreSettings.get_stream_settings().get("drm_trusted_origin")
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    try:
+        parsed = urlsplit(value)
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            return None
+        return http_origin(value)
+    except ValueError:
+        return None
 
 
 def _license_url(directives):
@@ -141,6 +156,7 @@ def widevine_manifest(request):
     try:
         with get_with_validated_redirects(
             stream.url, timeout=(5, 15), max_redirects=3, stream=True,
+            trusted_private_origin=_trusted_private_origin(),
         ) as upstream:
             if upstream.status_code != 200 or not upstream.url:
                 return HttpResponse(status=502)
@@ -182,6 +198,7 @@ def widevine_license(request):
             headers={"Content-Type": "application/octet-stream"},
             timeout=(5, 15),
             stream=True,
+            trusted_private_origin=_trusted_private_origin(),
         ) as upstream:
             if 300 <= upstream.status_code < 400:
                 return HttpResponse(status=502)

@@ -18,6 +18,8 @@ from django.test import SimpleTestCase
 from core.http_security import (
     get_ssrf_safe,
     get_with_validated_redirects,
+    http_origin,
+    post_ssrf_safe,
     validate_outbound_http_url,
 )
 
@@ -471,3 +473,29 @@ class GetWithValidatedRedirectsTests(SimpleTestCase):
             get_with_validated_redirects("https://cdn.example.com/start.zip")
         redirect.close.assert_called_once()
         mock_get.assert_called_once()
+
+    @patch("core.http_security.socket.getaddrinfo", return_value=_fake_addrinfo("192.168.1.2"))
+    @patch("requests.Session.get")
+    def test_trusted_private_origin_does_not_follow_another_private_origin(self, mock_get, _dns):
+        mock_get.return_value.status_code = 302
+        mock_get.return_value.headers = {"Location": "https://other.example/render.mpd"}
+
+        with self.assertRaises(ValueError):
+            get_with_validated_redirects(
+                "https://jiotv.example/live/mpd/619",
+                trusted_private_origin=http_origin("https://jiotv.example"),
+            )
+        mock_get.assert_called_once()
+        self.assertEqual(mock_get.call_args.args[0], "https://192.168.1.2/live/mpd/619")
+
+    @patch("core.http_security.socket.getaddrinfo", return_value=_fake_addrinfo("192.168.1.2"))
+    @patch("requests.Session.post")
+    def test_posts_license_to_exact_trusted_private_origin(self, mock_post, _dns):
+        origin = http_origin("https://jiotv.example")
+        post_ssrf_safe("https://jiotv.example/key", body=b"challenge", trusted_private_origin=origin)
+        mock_post.assert_called_once()
+        self.assertEqual(mock_post.call_args.args[0], "https://192.168.1.2/key")
+        self.assertEqual(mock_post.call_args.kwargs["data"], b"challenge")
+
+        with self.assertRaises(ValueError):
+            post_ssrf_safe("https://jiotv.example:8443/key", body=b"challenge", trusted_private_origin=origin)
