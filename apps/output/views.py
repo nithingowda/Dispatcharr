@@ -22,6 +22,7 @@ from apps.m3u.drm import drm_default_profile, drm_source
 from apps.m3u.models import M3UAccount
 from apps.m3u.utils import calculate_tuner_count, get_allowed_m3u_profiles
 from apps.proxy.utils import get_user_active_connections
+from apps.proxy.drm_relay import relay_drm_source
 from core.utils import log_system_event, build_absolute_uri_with_port
 import hashlib
 from apps.output.dummy_epg import (
@@ -494,7 +495,7 @@ def generate_m3u(request, profile_name=None, user=None):
             stream_url = f"{_stream_url_prefix}{channel.uuid}{proxy_qs_suffix}"
 
         if drm is not None:
-            stream_url, directives, _ = drm
+            stream_url, directives, _ = relay_drm_source(_base_url, drm)
             extinf_line += "\n".join(directives) + "\n"
         m3u_lines.append(extinf_line + stream_url + "\n")
 
@@ -847,11 +848,12 @@ def _xc_live_stream_entries(request, user, category_id):
         channels = _prefetch_ordered_streams(channels)
         allowed_profiles = get_allowed_m3u_profiles(user)
 
+    origin = build_absolute_uri_with_port(request, "")
     for channel in channels:
         yield _xc_channel_entry(
             channel, channel_num_map, default_group_id, logo_prefix, logo_suffix,
             catchup_allowed=catchup_allowed,
-            drm=drm_source(channel, drm_profile, allowed_profiles),
+            drm=relay_drm_source(origin, drm_source(channel, drm_profile, allowed_profiles)),
         )
 
 
