@@ -43,6 +43,7 @@ class DRMSource(NamedTuple):
     directives: list[str]
     properties: dict
     stream_id: int
+    manifest_matches_source: bool = True
 
 
 def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=None):
@@ -76,7 +77,7 @@ def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=No
         if url and url.startswith(("http://", "https://")):
             directives = drm_directives(properties)
             if directives:
-                return DRMSource(url, directives, properties, stream.pk)
+                return DRMSource(url, directives, properties, stream.pk, url == stream.url)
         return None
     return None
 

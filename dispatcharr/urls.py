@@ -5,7 +5,7 @@ from django.conf.urls.static import static
 from django.views.generic import TemplateView, RedirectView
 from .routing import websocket_urlpatterns
 from apps.output.views import xc_player_api, xc_panel_api, xc_get, xc_xmltv
-from apps.proxy.drm_relay import widevine_license
+from apps.proxy.drm_relay import widevine_license, widevine_manifest
 from apps.proxy.live_proxy.views import stream_xc
 from apps.proxy.vod_proxy.views import stream_xc_movie, stream_xc_episode
 from apps.timeshift.views import timeshift_proxy, timeshift_proxy_query
@@ -28,6 +28,7 @@ urlpatterns = [
     # Add proxy apps - Move these before the catch-all
     path("proxy/", include(("apps.proxy.urls", "proxy"), namespace="proxy")),
     path("proxy", RedirectView.as_view(url="/proxy/", permanent=True)),
+    path("manifest.mpd", widevine_manifest, name="widevine_manifest"),
     path("key", widevine_license, name="widevine_license"),
     # xc
     re_path("player_api.php", xc_player_api, name="xc_player_api"),

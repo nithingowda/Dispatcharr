@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 from django.test import RequestFactory, SimpleTestCase
 
@@ -10,6 +11,7 @@ from apps.proxy.drm_relay import (
     WIDEVINE_TYPE,
     relay_drm_source,
     widevine_license,
+    widevine_manifest,
 )
 
 PROVIDER_LICENSE = "https://provider.example/key"
@@ -31,7 +33,7 @@ class DRMRelayTests(SimpleTestCase):
     @patch("apps.proxy.drm_relay.Stream.objects.filter")
     def test_rewrites_license_and_relays_binary_post(self, streams, fetch, _access, _profile):
         relayed = relay_drm_source("https://livetv.example", SOURCE)
-        self.assertEqual(relayed.url, SOURCE.url)
+        self.assertTrue(relayed.url.startswith("https://livetv.example/manifest.mpd?stream="))
         url = relayed.directives[-1].removeprefix(KEY_DIRECTIVE)
         self.assertTrue(url.startswith("https://livetv.example/key?stream="))
         self.assertNotIn(PROVIDER_LICENSE, url)
@@ -64,3 +66,39 @@ class DRMRelayTests(SimpleTestCase):
     def test_retains_unsupported_license_directives(self, _access, _profile):
         source = SOURCE._replace(directives=[WIDEVINE_TYPE, KEY_DIRECTIVE + PROVIDER_LICENSE + "|headers"])
         self.assertEqual(relay_drm_source("https://livetv.example", source), source)
+
+    @patch("apps.proxy.drm_relay.build_absolute_uri_with_port", return_value="https://livetv.example")
+    @patch("apps.proxy.drm_relay.get_with_validated_redirects")
+    @patch("apps.proxy.drm_relay.Stream.objects.filter")
+    def test_relays_manifest_and_keeps_segment_base_on_provider(
+        self, streams, fetch, _origin, _access, _profile,
+    ):
+        streams.return_value.exclude.return_value.only.return_value.first.return_value = SimpleNamespace(
+            url=SOURCE.url, custom_properties={"kodi_props": SOURCE.directives},
+        )
+        upstream = MagicMock(status_code=200, url="https://provider.example/live/entry.mpd")
+        upstream.iter_content.return_value = [
+            b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Location>next.mpd</Location>'
+            b'<Period><BaseURL>/segments/</BaseURL><ContentProtection '
+            b'schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>'
+            b'</Period></MPD>'
+        ]
+        fetch.return_value.__enter__.return_value = upstream
+
+        relayed = relay_drm_source("https://livetv.example", SOURCE)
+        parsed = urlsplit(relayed.url)
+        response = widevine_manifest(self.factory.get(parsed.path + "?" + parsed.query))
+        self.assertEqual(response.status_code, 200)
+        root = ElementTree.fromstring(response.content)
+        self.assertEqual(root.findtext("{*}BaseURL"), upstream.url)
+        self.assertEqual(root.findtext(".//{*}Period/{*}BaseURL"), "/segments/")
+        self.assertEqual(root.findtext("{*}Location"), relayed.url)
+        self.assertEqual(
+            root.findtext(".//{*}Laurl"),
+            relayed.directives[-1].removeprefix(KEY_DIRECTIVE),
+        )
+        self.assertEqual(fetch.call_args.args, (SOURCE.url,))
+
+    def test_keeps_profile_transformed_manifest_url(self, _access, _profile):
+        source = SOURCE._replace(manifest_matches_source=False)
+        self.assertEqual(relay_drm_source("https://livetv.example", source).url, source.url)

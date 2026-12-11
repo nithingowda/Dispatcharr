@@ -1,5 +1,6 @@
-"""Relay Widevine license challenges for already selected streams."""
-from urllib.parse import urlencode, urlsplit
+"""Relay DASH manifests and Widevine licenses for selected streams."""
+from urllib.parse import urlencode, urljoin, urlsplit
+from xml.etree import ElementTree
 
 import requests
 from django.core import signing
@@ -7,17 +8,22 @@ from django.core.exceptions import RequestDataTooBig
 from django.http import HttpResponse
 from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_POST, require_safe
 
 from apps.channels.models import Stream
 from apps.m3u.drm import drm_default_profile, drm_directives
-from core.http_security import post_ssrf_safe
+from core.http_security import get_with_validated_redirects, post_ssrf_safe
+from core.utils import build_absolute_uri_with_port
 from dispatcharr.utils import network_access_allowed
 
 SALT = "dispatcharr.widevine-license"
 LICENSE_LIMIT = 128 * 1024
+MANIFEST_LIMIT = 2 * 1024 * 1024
+DASHIF = "urn:dashif:dash264:2011"
+WIDEVINE_UUID = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
 KEY_DIRECTIVE = "#KODIPROP:inputstream.adaptive.license_key="
 WIDEVINE_TYPE = "#KODIPROP:inputstream.adaptive.license_type=com.widevine.alpha"
+DASH_DIRECTIVE = "#KODIPROP:inputstream.adaptive.manifest_type="
 
 
 def _license_url(directives):
@@ -37,17 +43,120 @@ def _license_url(directives):
     return None
 
 
+def _is_dash(url, directives):
+    return (
+        DASH_DIRECTIVE + "mpd" in directives
+        or DASH_DIRECTIVE + "dash" in directives
+        or urlsplit(url).path.endswith(".mpd")
+    )
+
+
+def _relay_url(origin, route, token):
+    return origin + reverse(route) + "?" + urlencode({"stream": token})
+
+
 def relay_drm_source(origin, drm):
-    """Keep the manifest URL and rewrite the selected stream's license URL."""
+    """Point the playlist at Dispatcharr's manifest and license routes."""
     if drm is None or not getattr(drm, "stream_id", None) or not _license_url(drm.directives):
         return drm
 
     token = signing.dumps(drm.stream_id, salt=SALT)
-    url = origin + reverse("widevine_license") + "?" + urlencode({"stream": token})
-    return drm._replace(directives=[
-        KEY_DIRECTIVE + url if line.startswith(KEY_DIRECTIVE) else line
+    license_url = _relay_url(origin, "widevine_license", token)
+    manifest_url = drm.url
+    if drm.manifest_matches_source and _is_dash(drm.url, drm.directives):
+        manifest_url = _relay_url(origin, "widevine_manifest", token)
+    return drm._replace(url=manifest_url, directives=[
+        KEY_DIRECTIVE + license_url if line.startswith(KEY_DIRECTIVE) else line
         for line in drm.directives
     ])
+
+
+def _get_stream(request):
+    try:
+        stream_id = signing.loads(request.GET.get("stream", ""), salt=SALT)
+    except signing.BadSignature:
+        return None
+    if type(stream_id) is not int or not drm_default_profile():
+        return None
+    return (
+        Stream.objects.filter(pk=stream_id)
+        .exclude(m3u_account__is_active=False)
+        .only("url", "custom_properties")
+        .first()
+    )
+
+
+def _read_limited(upstream, limit):
+    body = bytearray()
+    for chunk in upstream.iter_content(64 * 1024):
+        body.extend(chunk)
+        if len(body) > limit:
+            raise ValueError("Upstream response exceeded the body limit")
+    return bytes(body)
+
+
+def _rewrite_manifest(body, upstream_url, manifest_url, license_url):
+    lowered = body.lower()
+    if b"<!doctype" in lowered or b"<!entity" in lowered or b"\x00" in body:
+        raise ValueError("Unsupported DASH XML")
+    root = ElementTree.fromstring(body)
+    namespace, _, name = root.tag.rpartition("}")
+    if name != "MPD":
+        raise ValueError("Invalid DASH manifest root")
+    namespace = namespace + "}" if namespace else ""
+    bases = root.findall(namespace + "BaseURL")
+    if bases:
+        for base in bases:
+            base.text = urljoin(upstream_url, (base.text or "").strip())
+    else:
+        base = ElementTree.Element(namespace + "BaseURL")
+        base.text = upstream_url
+        root.insert(0, base)
+
+    for element in root.iter():
+        name = element.tag.rsplit("}", 1)[-1]
+        if name == "Location":
+            element.text = manifest_url
+        elif name == "UTCTiming" and ":http-" in element.get("schemeIdUri", ""):
+            element.set("value", urljoin(upstream_url, element.get("value", "")))
+        elif name == "ContentProtection" and element.get("schemeIdUri", "").lower() == WIDEVINE_UUID:
+            for child in list(element):
+                if child.tag.rsplit("}", 1)[-1].lower() == "laurl":
+                    element.remove(child)
+            ElementTree.SubElement(element, f"{{{DASHIF}}}Laurl").text = license_url
+    return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+@require_safe
+def widevine_manifest(request):
+    if not network_access_allowed(request, "STREAMS"):
+        return HttpResponse(status=403)
+    stream = _get_stream(request)
+    if not stream or not stream.url:
+        return HttpResponse(status=404)
+    directives = drm_directives(stream.custom_properties)
+    if not _license_url(directives) or not _is_dash(stream.url, directives):
+        return HttpResponse(status=404)
+
+    try:
+        with get_with_validated_redirects(
+            stream.url, timeout=(5, 15), max_redirects=3, stream=True,
+        ) as upstream:
+            if upstream.status_code != 200 or not upstream.url:
+                return HttpResponse(status=502)
+            token = request.GET["stream"]
+            origin = build_absolute_uri_with_port(request, "")
+            body = _rewrite_manifest(
+                _read_limited(upstream, MANIFEST_LIMIT), upstream.url,
+                _relay_url(origin, "widevine_manifest", token),
+                _relay_url(origin, "widevine_license", token),
+            )
+    except (ValueError, requests.RequestException, ElementTree.ParseError):
+        return HttpResponse(status=502)
+    return HttpResponse(
+        body, content_type="application/dash+xml",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @csrf_exempt
@@ -55,19 +164,7 @@ def relay_drm_source(origin, drm):
 def widevine_license(request):
     if not network_access_allowed(request, "STREAMS"):
         return HttpResponse(status=403)
-    try:
-        stream_id = signing.loads(request.GET.get("stream", ""), salt=SALT)
-    except signing.BadSignature:
-        return HttpResponse(status=404)
-    if type(stream_id) is not int or not drm_default_profile():
-        return HttpResponse(status=404)
-
-    stream = (
-        Stream.objects.filter(pk=stream_id)
-        .exclude(m3u_account__is_active=False)
-        .only("custom_properties")
-        .first()
-    )
+    stream = _get_stream(request)
     url = _license_url(drm_directives(stream.custom_properties)) if stream else None
     if not url:
         return HttpResponse(status=404)
@@ -88,13 +185,8 @@ def widevine_license(request):
         ) as upstream:
             if 300 <= upstream.status_code < 400:
                 return HttpResponse(status=502)
-            license_response = bytearray()
-            for chunk in upstream.iter_content(64 * 1024):
-                license_response.extend(chunk)
-                if len(license_response) > LICENSE_LIMIT:
-                    return HttpResponse(status=502)
             return HttpResponse(
-                bytes(license_response),
+                _read_limited(upstream, LICENSE_LIMIT),
                 status=upstream.status_code,
                 content_type="application/octet-stream",
                 headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},

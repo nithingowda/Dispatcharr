@@ -371,6 +371,8 @@ def get_with_validated_redirects(
             session=session,
         )
         if response.status_code not in (301, 302, 303, 307, 308):
+            # Report the provider URL instead of the IP-pinned transport URL.
+            response.url = current_url
             return response
 
         location = response.headers.get("Location")
