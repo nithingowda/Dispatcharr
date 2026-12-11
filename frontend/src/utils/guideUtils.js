@@ -60,6 +60,19 @@ export function buildChannelIdMap(channels, tvgsById, epgs = {}) {
   return map;
 }
 
+export function canWatchCatchup(program, channel, nowMs) {
+  const archiveDays = channel?.catchup_days;
+  return (
+    !!channel?.uuid &&
+    archiveDays > 0 &&
+    Number.isFinite(program?.startMs) &&
+    Number.isFinite(program?.endMs) &&
+    program.endMs > program.startMs &&
+    program.endMs <= nowMs &&
+    program.startMs >= nowMs - archiveDays * 86400000
+  );
+}
+
 export const mapProgramsByChannel = (programs, channelIdByTvgId) => {
   if (!programs?.length || !channelIdByTvgId?.size) {
     return new Map();

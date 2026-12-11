@@ -133,6 +133,39 @@ describe('FloatingVideo', () => {
     });
   });
 
+  it('opens provider catch-up HLS without sending a Dispatcharr token', () => {
+    useVideoStore.mockImplementation((selector) =>
+      selector({
+        isVisible: true,
+        streamUrl: 'https://provider.example/catchup/iptv/619.m3u8?utc=1705348800',
+        contentType: 'catchup-hls',
+        hideVideo: mockHideVideo,
+      })
+    );
+    render(<FloatingVideo />);
+    const xhr = { setRequestHeader: vi.fn() };
+    capturedHlsConfig.xhrSetup(xhr);
+    expect(xhr.setRequestHeader).not.toHaveBeenCalled();
+    expect(mpegts.createPlayer).not.toHaveBeenCalled();
+  });
+
+  it('plays an Xtream archive session as seekable MPEG-TS without a JWT', () => {
+    mpegts.getFeatureList.mockReturnValue({ msePlayback: true });
+    useVideoStore.mockImplementation((selector) =>
+      selector({
+        isVisible: true,
+        streamUrl: '/proxy/catchup/channel-id?session_id=archive',
+        contentType: 'catchup-ts',
+        hideVideo: mockHideVideo,
+      })
+    );
+    render(<FloatingVideo />);
+    expect(mpegts.createPlayer).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'mpegts', isLive: false }),
+      expect.objectContaining({ headers: undefined })
+    );
+  });
+
   it('starts a known clear channel without requesting DRM settings', () => {
     useAuthStore.getState.mockReturnValueOnce({
       accessToken: 'test-token',

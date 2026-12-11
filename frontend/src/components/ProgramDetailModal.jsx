@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Badge,
   Button,
@@ -11,7 +11,7 @@ import {
   Text,
   Title,
 } from '@mantine/core';
-import { Calendar, Video } from 'lucide-react';
+import { Calendar, History, Video } from 'lucide-react';
 import API from '../api';
 import useVideoStore from '../store/useVideoStore';
 import useSettingsStore from '../store/settings';
@@ -23,6 +23,7 @@ import {
   diff,
   useDateTimeFormat,
 } from '../utils/dateTimeUtils';
+import { showNotification } from '../utils/notificationUtils';
 import { imdbUrl, tmdbUrl } from '../utils/externalUrls';
 
 const overlayProps = { color: '#000', backgroundOpacity: 0.55, blur: 0 };
@@ -69,8 +70,13 @@ export default function ProgramDetailModal({
   opened,
   onClose,
   onRecord,
+  catchupAvailable = false,
 }) {
   const [detailData, setDetailData] = useState(null);
+  const [loadingCatchup, setLoadingCatchup] = useState(false);
+  const catchupRequest = useRef(null);
+
+  useEffect(() => () => catchupRequest.current?.abort(), []);
 
   const showVideo = useVideoStore((s) => s.showVideo);
   const env_mode = useSettingsStore((s) => s.environment.env_mode);
@@ -111,6 +117,44 @@ export default function ProgramDetailModal({
     });
     onClose();
   }, [channel, env_mode, showVideo, onClose]);
+
+  const handleWatchCatchup = async () => {
+    if (!catchupAvailable || catchupRequest.current) return;
+    const controller = new AbortController();
+    catchupRequest.current = controller;
+    setLoadingCatchup(true);
+    try {
+      const duration = Math.ceil((program.endMs - program.startMs) / 60000);
+      const playback = await API.getGuideCatchupPlayback(
+        {
+          channel_uuid: channel.uuid,
+          start: new Date(program.startMs).toISOString(),
+          ...(duration <= 480 && { duration }),
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      showVideo(playback.playback_url, `catchup-${playback.format}`, {
+        name: program.title,
+        catchupLicenseUrl: playback.license_url,
+        requiresWidevine: playback.widevine,
+      });
+      onClose();
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        showNotification({
+          title: 'Catch-up unavailable',
+          message: error.body?.error || 'Could not start playback for this programme.',
+          color: 'red',
+        });
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        catchupRequest.current = null;
+        setLoadingCatchup(false);
+      }
+    }
+  };
 
   const handleRecord = useCallback(() => {
     if (onRecord) onRecord(program);
@@ -280,6 +324,17 @@ export default function ProgramDetailModal({
                   onClick={handleWatchLive}
                 >
                   Watch Live
+                </Button>
+              )}
+              {catchupAvailable && (
+                <Button
+                  leftSection={<History size={14} />}
+                  color="blue"
+                  size="sm"
+                  loading={loadingCatchup}
+                  onClick={handleWatchCatchup}
+                >
+                  Watch Catch-Up
                 </Button>
               )}
               {!program.isPast && onRecord && (

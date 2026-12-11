@@ -18,6 +18,7 @@ from ipaddress import ip_address
 import base64
 import logging
 from django.db.models.functions import Lower
+from apps.m3u.catchup import provider_catchup_template
 from apps.m3u.drm import drm_default_profile, drm_source
 from apps.m3u.models import M3UAccount
 from apps.m3u.utils import calculate_tuner_count, get_allowed_m3u_profiles
@@ -110,40 +111,11 @@ def _direct_m3u_provider_url(streams, allowed_m3u_profiles):
     return None, False, 0
 
 def _provider_catchup_attributes(live_url, properties):
-    """Format a same-origin archive template supplied by the provider."""
-    properties = properties or {}
-    source = properties.get("catchup-source")
-    if properties.get("catchup", "default") != "default" or not isinstance(source, str):
+    archive = provider_catchup_template(live_url, properties)
+    if archive is None:
         return ""
-    remainder = source.replace("{utc}", "")
-    if remainder == source or any(char in remainder for char in '{}"<>'):
-        return ""
-    if any(char.isspace() or ord(char) < 32 for char in source):
-        return ""
-
-    try:
-        replay = urlparse(source)
-        live = urlparse(live_url)
-        if (
-            replay.scheme not in ("http", "https")
-            or not replay.hostname
-            or replay.username is not None
-            or replay.fragment
-            or (replay.scheme, replay.hostname, replay.port)
-            != (live.scheme, live.hostname, live.port)
-        ):
-            return ""
-    except ValueError:
-        return ""
-
-    for key in ("timeshift", "tvg-rec", "catchup-days"):
-        try:
-            days = int(str(properties.get(key, "")).strip())
-        except ValueError:
-            continue
-        if days > 0:
-            return f'catchup="default" catchup-days="{days}" catchup-source="{source}" '
-    return ""
+    source, days = archive
+    return f'catchup="default" catchup-days="{days}" catchup-source="{source}" '
 
 
 def _standard_m3u_catchup_attributes(streams):

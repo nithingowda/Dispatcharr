@@ -6,6 +6,11 @@ app_name = "catchup"
 
 urlpatterns = [
     path(
+        "guide-playback/",
+        api_views.GuideCatchupPlaybackAPIView.as_view(),
+        name="guide-playback",
+    ),
+    path(
         "sessions/",
         api_views.CatchupSessionCreateAPIView.as_view(),
         name="catchup-session-create",

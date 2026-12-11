@@ -2110,6 +2110,17 @@ class ChannelViewSet(viewsets.ModelViewSet):
         queryset = with_effective_values(
             self.filter_queryset(self.get_queryset())
         )
+        from apps.timeshift.guide import guide_provider_archives
+        from .utils import is_catchup_enabled
+
+        catchup_enabled = is_catchup_enabled(user=request.user)
+        provider_days = {}
+        if catchup_enabled:
+            for channel_id, days, _ in guide_provider_archives(
+                request.user, queryset.order_by().values("id")
+            ):
+                provider_days[channel_id] = max(provider_days.get(channel_id, 0), days)
+
         return JsonResponse(
             [
                 {
@@ -2120,6 +2131,10 @@ class ChannelViewSet(viewsets.ModelViewSet):
                     "channel_number": row["effective_channel_number"],
                     "epg_data_id": row["effective_epg_data_id"],
                     "channel_group_id": row["effective_channel_group_id"],
+                    "catchup_days": max(
+                        row["catchup_days"] if row["is_catchup"] else 0,
+                        provider_days.get(row["id"], 0),
+                    ) if catchup_enabled else 0,
                 }
                 for row in queryset.values(
                     "id",
@@ -2129,6 +2144,8 @@ class ChannelViewSet(viewsets.ModelViewSet):
                     "effective_channel_number",
                     "effective_epg_data_id",
                     "effective_channel_group_id",
+                    "is_catchup",
+                    "catchup_days",
                 )
             ],
             safe=False,

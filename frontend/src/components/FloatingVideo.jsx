@@ -136,6 +136,11 @@ export default function FloatingVideo() {
   const contentType = useVideoStore((s) => s.contentType);
   const metadata = useVideoStore((s) => s.metadata);
   const hasDrm = metadata?.hasDrm;
+  const catchupLicenseUrl = metadata?.catchupLicenseUrl;
+  const requiresWidevine = metadata?.requiresWidevine;
+  const isCatchupHls = contentType === 'catchup-hls';
+  const isCatchupTs = contentType === 'catchup-ts';
+  const isCatchupDash = contentType === 'catchup-dash';
   const hideVideo = useVideoStore((s) => s.hideVideo);
 
   const videoRef = useRef(null);
@@ -259,7 +264,7 @@ export default function FloatingVideo() {
     setShowOverlay(false);
     setShowControls(false);
 
-    console.log('Initializing VOD player for:', streamUrl);
+    if (!isCatchupHls) console.log('Initializing VOD player for:', streamUrl);
 
     const video = videoRef.current;
 
@@ -356,10 +361,11 @@ export default function FloatingVideo() {
     // entire recorded duration as the seekable range while the recording is
     // still in progress and as a complete VOD once it ends.
     const isHls =
-      typeof streamUrl === 'string' &&
-      (streamUrl.includes('.m3u8') ||
-        streamUrl.includes('/hls/index') ||
-        streamUrl.includes('application/vnd.apple.mpegurl'));
+      isCatchupHls ||
+      (typeof streamUrl === 'string' &&
+        (streamUrl.includes('.m3u8') ||
+          streamUrl.includes('/hls/index') ||
+          streamUrl.includes('application/vnd.apple.mpegurl')));
     let hls = null;
 
     if (isHls && Hls.isSupported()) {
@@ -389,6 +395,7 @@ export default function FloatingVideo() {
           // closure value at hls.js init, so a refreshed access token mid-
           // playback is picked up on the next segment fetch.
           xhrSetup: (xhr) => {
+            if (isCatchupHls) return;
             const token = useAuthStore.getState().accessToken;
             if (token) {
               xhr.setRequestHeader('Authorization', `Bearer ${token}`);
@@ -399,7 +406,10 @@ export default function FloatingVideo() {
           if (data.fatal) {
             // eslint-disable-next-line no-console
             console.error('HLS fatal error:', data.type, data.details);
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            if (isCatchupHls && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+              setIsLoading(false);
+              setLoadError('Could not load the provider catch-up stream.');
+            } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
               try {
                 hls.startLoad();
               } catch {
@@ -427,11 +437,11 @@ export default function FloatingVideo() {
       }
     } else if (isHls && video.canPlayType('application/vnd.apple.mpegurl')) {
       // Safari path: native HLS support, including seekable DVR windows.
-      video.src = withRecordingAuthToken(streamUrl);
+      video.src = isCatchupHls ? streamUrl : withRecordingAuthToken(streamUrl);
       video.load();
     } else {
       // Plain progressive file (MKV/MP4): native HTML5.
-      video.src = withRecordingAuthToken(streamUrl);
+      video.src = isCatchupHls ? streamUrl : withRecordingAuthToken(streamUrl);
       video.load();
     }
 
@@ -466,7 +476,8 @@ export default function FloatingVideo() {
     setShowControls(false);
 
     try {
-      if (!mpegts.getFeatureList().mseLivePlayback) {
+      const features = mpegts.getFeatureList();
+      if (!(isCatchupTs ? features.msePlayback : features.mseLivePlayback)) {
         setIsLoading(false);
         setLoadError(
           "Your browser doesn't support live video streaming. Please try Chrome or Edge."
@@ -493,7 +504,7 @@ export default function FloatingVideo() {
         {
           type: 'mpegts',
           url: absoluteStreamUrl,
-          isLive: true,
+          isLive: !isCatchupTs,
           cors: true,
         },
         {
@@ -501,11 +512,11 @@ export default function FloatingVideo() {
           enableStashBuffer: false,
           liveBufferLatencyChasing: false,
           liveSync: false,
-          autoCleanupSourceBuffer: true,
+          autoCleanupSourceBuffer: !isCatchupTs,
           autoCleanupMaxBackwardDuration: 120,
           autoCleanupMinBackwardDuration: 60,
           reuseRedirectedURL: true,
-          headers: liveAccessToken
+          headers: !isCatchupTs && liveAccessToken
             ? { Authorization: `Bearer ${liveAccessToken}` }
             : undefined,
         }
@@ -546,6 +557,7 @@ export default function FloatingVideo() {
         // mpegts.js has no partial recovery; NetworkError is the only transient
         // class worth a full destroy + rebuild.
         if (
+          !isCatchupTs &&
           errorType === 'NetworkError' &&
           reconnectAttemptsRef.current < MAX_LIVE_RECONNECT_ATTEMPTS
         ) {
@@ -581,6 +593,7 @@ export default function FloatingVideo() {
         if (playerRef.current !== player) return;
         setIsLoading(false);
         reconnectAttemptsRef.current = 0;
+        if (isCatchupTs) setShowControls(true);
         try {
           player.play().catch((e) => {
             if (playerRef.current !== player) return;
@@ -629,7 +642,7 @@ export default function FloatingVideo() {
     const previewUrl = new URL(streamUrl, window.location.href);
     const livePath = '/proxy/ts/stream/';
     const checkDrm =
-      contentType !== 'vod' &&
+      contentType === 'live' &&
       hasDrm !== false &&
       !!accessToken &&
       user?.user_level >= USER_LEVELS.ADMIN &&
@@ -643,11 +656,11 @@ export default function FloatingVideo() {
     const initialize = async () => {
       if (drmCleanupRef.current) await drmCleanupRef.current;
       if (signal.aborted) return;
-      if (contentType === 'vod') {
+      if (contentType === 'vod' || isCatchupHls) {
         initializeVODPlayer();
         return;
       }
-      if (!checkDrm) {
+      if (!checkDrm && !isCatchupDash) {
         initializeLivePlayer();
         return;
       }
@@ -662,26 +675,32 @@ export default function FloatingVideo() {
       setIsLoading(true);
       setLoadError(null);
       try {
-        const response = await fetch(previewUrl, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-          signal,
-        });
-        if (signal.aborted) return;
-        if ([204, 401, 403, 404].includes(response.status)) {
-          initializeLivePlayer();
-          return;
-        }
-        if (!response.ok) {
-          throw new Error(
-            response.status === 422
-              ? 'This DRM configuration is unsupported by the web player.'
-              : 'Could not check DRM playback settings.'
-          );
-        }
+        let config;
+        if (isCatchupDash) {
+          config = { manifest_url: streamUrl, license_url: catchupLicenseUrl };
+        } else {
+          const response = await fetch(previewUrl, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal,
+          });
+          if (signal.aborted) return;
+          if ([204, 401, 403, 404].includes(response.status)) {
+            initializeLivePlayer();
+            return;
+          }
+          if (!response.ok) {
+            throw new Error(
+              response.status === 422
+                ? 'This DRM configuration is unsupported by the web player.'
+                : 'Could not check DRM playback settings.'
+            );
+          }
 
-        const config = await response.json();
-        if (signal.aborted) return;
-        if (!window.isSecureContext) {
+          config = await response.json();
+          if (signal.aborted) return;
+        }
+        const widevine = !isCatchupDash || requiresWidevine;
+        if (widevine && !window.isSecureContext) {
           throw new Error(
             'Open Dispatcharr over HTTPS to preview Widevine channels.'
           );
@@ -703,7 +722,7 @@ export default function FloatingVideo() {
         shaka.polyfill.installAll();
         if (
           !shaka.Player.isBrowserSupported() ||
-          !navigator.requestMediaKeySystemAccess
+          (widevine && !navigator.requestMediaKeySystemAccess)
         ) {
           throw new Error(
             'Widevine playback requires a compatible browser, such as Chrome.'
@@ -732,12 +751,14 @@ export default function FloatingVideo() {
         if (typeof muted === 'boolean') video.muted = muted;
         await player.attach(video);
         if (signal.aborted) return;
-        player.configure({
-          drm: { servers: { 'com.widevine.alpha': config.license_url } },
-        });
+        if (config.license_url) {
+          player.configure({
+            drm: { servers: { 'com.widevine.alpha': config.license_url } },
+          });
+        }
         await player.load(
           config.manifest_url,
-          undefined,
+          isCatchupDash ? 0 : undefined,
           'application/dash+xml'
         );
         if (signal.aborted) return;
@@ -763,7 +784,10 @@ export default function FloatingVideo() {
       video?.removeEventListener('volumechange', handleVolumeChange);
       safeDestroyPlayer();
     };
-  }, [isVisible, streamUrl, contentType, hasDrm]);
+  }, [
+    isVisible, streamUrl, contentType, hasDrm, catchupLicenseUrl,
+    requiresWidevine, isCatchupHls, isCatchupDash, isCatchupTs,
+  ]);
 
   // Modified hideVideo handler to clean up player first
   const handleClose = (e) => {

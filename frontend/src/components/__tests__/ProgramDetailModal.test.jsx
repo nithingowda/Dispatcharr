@@ -108,6 +108,37 @@ describe('ProgramDetailModal', () => {
     API.getProgramDetail = vi.fn().mockResolvedValue(null);
   });
 
+  it('plays an archived programme using its guide start and duration', async () => {
+    const showVideo = vi.fn();
+    const onClose = vi.fn();
+    useVideoStore.mockImplementation((selector) => selector({ showVideo }));
+    API.getGuideCatchupPlayback = vi.fn().mockResolvedValue({
+      format: 'dash',
+      playback_url: 'https://provider.example/catchup/iptv/619.mpd?utc=1705348800',
+      widevine: true,
+    });
+    render(
+      <ProgramDetailModal
+        program={{ ...baseProgram, isLive: false, isPast: true }}
+        channel={{ ...baseChannel, uuid: 'guide-channel' }}
+        opened
+        onClose={onClose}
+        catchupAvailable
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Watch Catch-Up' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(API.getGuideCatchupPlayback).toHaveBeenCalledWith(
+      { channel_uuid: 'guide-channel', start: '2024-01-15T20:00:00.000Z', duration: 60 },
+      expect.any(AbortSignal)
+    );
+    expect(showVideo).toHaveBeenCalledWith(
+      'https://provider.example/catchup/iptv/619.mpd?utc=1705348800',
+      'catchup-dash',
+      expect.objectContaining({ name: 'Breaking Bad', requiresWidevine: true })
+    );
+  });
+
   it('renders nothing when program is null', () => {
     const { container } = render(
       <ProgramDetailModal

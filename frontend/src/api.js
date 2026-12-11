@@ -2721,6 +2721,18 @@ export default class API {
     }
   }
 
+  static async getGuideCatchupPlayback(body, signal) {
+    const playback = await request(`${host}/api/catchup/guide-playback/`, {
+      method: 'POST',
+      body,
+      signal,
+    });
+    if (playback.playback_url.startsWith('/')) {
+      playback.playback_url = `${host}${playback.playback_url}`;
+    }
+    return playback;
+  }
+
   static async getTimeshiftStats() {
     try {
       const response = await request(`${host}/proxy/catchup/stats/`);
