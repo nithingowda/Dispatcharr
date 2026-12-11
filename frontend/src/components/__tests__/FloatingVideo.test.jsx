@@ -8,6 +8,7 @@ import {
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import FloatingVideo from '../FloatingVideo';
 import useVideoStore from '../../store/useVideoStore';
+import useAuthStore from '../../store/auth';
 
 // Mock the video store
 vi.mock('../../store/useVideoStore');
@@ -130,6 +131,41 @@ describe('FloatingVideo', () => {
       };
       return selector ? selector(state) : state;
     });
+  });
+
+  it('opens the provider Widevine player instead of the MPEG-TS proxy', async () => {
+    useAuthStore.getState.mockReturnValueOnce({
+      accessToken: 'test-token',
+      user: { user_level: 10 },
+    });
+    useVideoStore.mockImplementation((selector) =>
+      selector({
+        isVisible: true,
+        streamUrl: '/proxy/ts/stream/channel-id?output_format=mpegts',
+        contentType: 'live',
+        hideVideo: mockHideVideo,
+      })
+    );
+    const playerUrl = 'https://provider.example/mpd/619?pm=hd';
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ player_url: playerUrl }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('isSecureContext', true);
+    try {
+      render(<FloatingVideo />);
+      const frame = await screen.findByTitle('Widevine channel preview');
+      expect(frame.getAttribute('src')).toBe(playerUrl);
+      expect(frame.getAttribute('allow')).toContain('encrypted-media');
+      expect(fetchMock.mock.calls[0][0].pathname).toBe(
+        '/proxy/ts/preview-drm/channel-id'
+      );
+      expect(mpegts.createPlayer).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   describe('Visibility', () => {

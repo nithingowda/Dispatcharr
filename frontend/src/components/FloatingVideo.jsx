@@ -16,6 +16,7 @@ import {
   savePlayerPrefs,
 } from '../utils/components/FloatingVideoUtils.js';
 import { computeBackoffDelay } from '../utils/backoff';
+import { USER_LEVELS } from '../constants';
 
 // Native <video src> cannot send Authorization headers. Append ?token= at playback
 // time (not when building the URL in cards/modals) so the JWT is fresh. hls.js
@@ -137,6 +138,7 @@ export default function FloatingVideo() {
 
   const videoRef = useRef(null);
   const playerRef = useRef(null);
+  const drmCleanupRef = useRef(null);
   const videoContainerRef = useRef(null);
   const resizeStateRef = useRef(null);
   const overlayTimeoutRef = useRef(null);
@@ -152,6 +154,7 @@ export default function FloatingVideo() {
 
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const [embeddedPlayer, setEmbeddedPlayer] = useState(null);
   const [showOverlay, setShowOverlay] = useState(false);
   const [showControls, setShowControls] = useState(false);
   const [videoSize, setVideoSize] = useState(() => {
@@ -608,29 +611,156 @@ export default function FloatingVideo() {
   };
 
   useEffect(() => {
+    setEmbeddedPlayer(null);
     if (!isVisible || !streamUrl) {
       safeDestroyPlayer();
       return;
     }
 
-    // Clean up any existing player
     safeDestroyPlayer();
     reconnectAttemptsRef.current = 0;
 
-    // Initialize the appropriate player based on content type
-    if (contentType === 'vod') {
-      initializeVODPlayer();
-    } else {
-      initializeLivePlayer();
-    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const video = videoRef.current;
+    const { accessToken, user } = useAuthStore.getState();
+    const previewUrl = new URL(streamUrl, window.location.href);
+    const livePath = '/proxy/ts/stream/';
+    const checkDrm =
+      contentType !== 'vod' &&
+      !!accessToken &&
+      user?.user_level >= USER_LEVELS.ADMIN &&
+      (previewUrl.origin === window.location.origin ||
+        (import.meta.env.DEV &&
+          previewUrl.hostname === window.location.hostname &&
+          previewUrl.protocol === window.location.protocol &&
+          previewUrl.port === '5656')) &&
+      previewUrl.pathname.startsWith(livePath);
+
+    const initialize = async () => {
+      if (drmCleanupRef.current) await drmCleanupRef.current;
+      if (signal.aborted) return;
+      if (contentType === 'vod') {
+        initializeVODPlayer();
+        return;
+      }
+      if (!checkDrm) {
+        initializeLivePlayer();
+        return;
+      }
+
+      previewUrl.pathname = previewUrl.pathname.replace(
+        livePath,
+        '/proxy/ts/preview-drm/'
+      );
+      previewUrl.search = '';
+      previewUrl.hash = '';
+      setIsLoading(true);
+      setLoadError(null);
+      try {
+        const response = await fetch(previewUrl, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal,
+        });
+        if (signal.aborted) return;
+        if ([204, 401, 403, 404].includes(response.status)) {
+          initializeLivePlayer();
+          return;
+        }
+        if (!response.ok) {
+          throw new Error(
+            response.status === 422
+              ? 'This DRM configuration is unsupported by the web player.'
+              : 'Could not check DRM playback settings.'
+          );
+        }
+
+        const config = await response.json();
+        if (signal.aborted) return;
+        if (!window.isSecureContext) {
+          throw new Error(
+            'Open Dispatcharr over HTTPS to preview Widevine channels.'
+          );
+        }
+        if (config.player_url) {
+          if (new URL(config.player_url).protocol !== 'https:') {
+            throw new Error(
+              'The provider player must also be available over HTTPS.'
+            );
+          }
+          setEmbeddedPlayer(config.player_url);
+          setIsLoading(false);
+          return;
+        }
+
+        const { default: shaka } = await import('shaka-player');
+        if (signal.aborted) return;
+        shaka.polyfill.installAll();
+        if (
+          !shaka.Player.isBrowserSupported() ||
+          !navigator.requestMediaKeySystemAccess
+        ) {
+          throw new Error(
+            'Widevine playback requires a compatible browser, such as Chrome.'
+          );
+        }
+
+        const player = new shaka.Player();
+        playerRef.current = {
+          pause: () => video.pause(),
+          destroy: () => {
+            drmCleanupRef.current = player.destroy().catch(() => {});
+          },
+        };
+        player.addEventListener('error', (event) => {
+          if (
+            signal.aborted ||
+            event.detail.severity !== shaka.util.Error.Severity.CRITICAL
+          )
+            return;
+          setIsLoading(false);
+          setLoadError(
+            `Widevine playback failed (Shaka error ${event.detail.code}).`
+          );
+        });
+
+        const { volume, muted } = getPlayerPrefs();
+        if (typeof volume === 'number') video.volume = volume;
+        if (typeof muted === 'boolean') video.muted = muted;
+        await player.attach(video);
+        if (signal.aborted) return;
+        player.configure({
+          drm: { servers: { 'com.widevine.alpha': config.license_url } },
+        });
+        await player.load(
+          config.manifest_url,
+          undefined,
+          'application/dash+xml'
+        );
+        if (signal.aborted) return;
+        setIsLoading(false);
+        setShowControls(true);
+        video.play().catch(() => {});
+      } catch (error) {
+        if (signal.aborted) return;
+        setIsLoading(false);
+        setLoadError(
+          error.code
+            ? `Widevine playback failed (Shaka error ${error.code}).`
+            : error.message || 'Could not start Widevine playback.'
+        );
+      }
+    };
+
+    void initialize();
 
     // Attach volume-change listener now that the video element is in the DOM
-    const video = videoRef.current;
     const handleVolumeChange = () =>
       savePlayerPrefs({ volume: video.volume, muted: video.muted });
     video?.addEventListener('volumechange', handleVolumeChange);
 
     return () => {
+      controller.abort();
       video?.removeEventListener('volumechange', handleVolumeChange);
       safeDestroyPlayer();
     };
@@ -1072,9 +1202,26 @@ export default function FloatingVideo() {
             }
           }}
         >
+          {embeddedPlayer && (
+            <iframe
+              src={embeddedPlayer}
+              title="Widevine channel preview"
+              allow="autoplay; encrypted-media; fullscreen"
+              sandbox="allow-scripts allow-same-origin"
+              referrerPolicy="no-referrer"
+              className="floating-video-no-drag"
+              style={{
+                width: '100%',
+                height: videoSize.height,
+                border: 0,
+                display: 'block',
+              }}
+            />
+          )}
           {/* Enhanced video element with better controls for VOD */}
           <video
             ref={videoRef}
+            hidden={!!embeddedPlayer}
             controls={showControls}
             className="floating-video-no-drag"
             style={{

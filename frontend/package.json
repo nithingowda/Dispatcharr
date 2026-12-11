@@ -41,6 +41,7 @@
     "react-virtualized-auto-sizer": "^1.0.26",
     "react-window": "^1.8.11",
     "recharts": "^2.15.1",
+    "shaka-player": "^5.3.8",
     "source-map-js": "^1.2.2",
     "video.js": "^8.21.0",
     "yup": "^1.6.1",

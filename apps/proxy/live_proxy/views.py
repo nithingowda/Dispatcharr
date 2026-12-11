@@ -468,6 +468,43 @@ def _handle_redirect_stream(channel, channel_id, client_id, user, allowed_m3u_pr
             logger.warning(f"[{client_id}] Failed to release stream before redirect")
 
 
+@api_view(["GET"])
+@permission_classes([IsAdmin])
+def preview_drm(request, channel_id):
+    """Describe browser playback for an authorized dashboard preview."""
+    from apps.m3u.drm import browser_drm_source, drm_default_profile, drm_source
+    from apps.m3u.utils import get_allowed_m3u_profiles
+
+    if not network_access_allowed(request, "STREAMS"):
+        return JsonResponse({"error": "Forbidden"}, status=403)
+
+    profile = drm_default_profile()
+    if profile is None:
+        return HttpResponse(status=204)
+
+    source = get_stream_object(channel_id)
+    allowed_profiles = get_allowed_m3u_profiles(request.user)
+    if isinstance(source, Channel):
+        streams = source.streams.exclude(m3u_account__is_active=False).select_related(
+            "m3u_account"
+        ).order_by("channelstream__order")
+    else:
+        if source.m3u_account is not None and not source.m3u_account.is_active:
+            raise Http404
+        streams = [source]
+    drm = drm_source(source, profile, allowed_profiles, ordered_streams=streams)
+    if drm is None:
+        return HttpResponse(status=204)
+
+    config = browser_drm_source(drm)
+    if config is None:
+        return JsonResponse({"error": "This DRM configuration is unsupported by the web player."}, status=422)
+
+    response = JsonResponse(config)
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
 @api_view(["GET", "HEAD"])
 @permission_classes([AllowAny])
 def stream_ts(
