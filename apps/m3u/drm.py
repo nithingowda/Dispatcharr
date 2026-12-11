@@ -1,3 +1,6 @@
+import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 #It checks whether DRM passthrough is enabled and whether the default and channel stream profiles allow it. It then returns the original provider URL and #KODIPROP DRM directives from the same stream, while respecting the user’s allowed M3U profiles.
 from core.models import CoreSettings, StreamProfile
 
@@ -18,7 +21,7 @@ def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=No
     """Return the provider URL, player directives, and metadata for the selected source."""
     if default_profile is None:
         return None
-    profile = channel.effective_stream_profile_obj or default_profile
+    profile = getattr(channel, "effective_stream_profile_obj", None) or default_profile
     if not (profile.is_proxy() or profile.is_redirect()):
         return None
 
@@ -60,3 +63,42 @@ def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=No
             return url, directives, properties
         return None
     return None
+
+def browser_drm_source(drm):
+    """Translate a Widevine DASH source into browser preview settings."""
+    manifest_url, directives, _ = drm
+    prefix = "#KODIPROP:inputstream.adaptive."
+    properties = dict(line[len(prefix):].split("=", 1) for line in directives if "=" in line)
+    if properties.get("license_type") != "com.widevine.alpha":
+        return None
+
+    license_url = properties.get("license_key", "")
+    try:
+        manifest = urlsplit(manifest_url)
+        license_server = urlsplit(license_url)
+    except ValueError:
+        return None
+    if (
+        "|" in license_url
+        or any(char.isspace() for char in license_url)
+        or any(url.scheme not in ("http", "https") or not url.hostname for url in (manifest, license_server))
+    ):
+        return None
+
+    # JioTV Go redirects the IPTV manifest to its CDN. Its own browser
+    # player handles manifest and segment routing on the provider origin.
+    jio = re.fullmatch(r"(.*)/live/mpd/(\d+)", manifest.path)
+    if (
+        jio
+        and (manifest.scheme, manifest.netloc) == (license_server.scheme, license_server.netloc)
+        and license_server.path == f"{jio[1]}/live/key/{jio[2]}"
+    ):
+        path = f"{jio[1]}/mpd/{jio[2]}"
+        query = dict(parse_qsl(manifest.query))
+        query["pm"] = "hd"
+        player_url = urlunsplit((manifest.scheme, manifest.netloc, path, urlencode(query), ""))
+        return {"player_url": player_url}
+
+    if properties.get("manifest_type") not in ("mpd", "dash") and not manifest.path.endswith(".mpd"):
+        return None
+    return {"manifest_url": manifest_url, "license_url": license_url}
