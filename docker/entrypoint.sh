@@ -99,7 +99,7 @@ configure_uwsgi_workers() {
 }
 
 configure_celery_autoscale_workers() {
-    CELERY_MAX_WORKERS="${CELERY_MAX_WORKERS:-6}"
+    CELERY_MAX_WORKERS="${CELERY_MAX_WORKERS:-2}"
     CELERY_MIN_WORKERS="${CELERY_MIN_WORKERS:-1}"
     validate_worker_count "CELERY_MAX_WORKERS" "$CELERY_MAX_WORKERS"
     validate_worker_count "CELERY_MIN_WORKERS" "$CELERY_MIN_WORKERS"
@@ -180,7 +180,7 @@ export CELERY_NICE_LEVEL=$((CELERY_NICE_ABSOLUTE - UWSGI_NICE_LEVEL))
 if [ "$DISPATCHARR_DEBUG" = "true" ]; then
     configure_uwsgi_workers 1
 else
-    configure_uwsgi_workers 4
+    configure_uwsgi_workers 2
 fi
 configure_celery_autoscale_workers
 
