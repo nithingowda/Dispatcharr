@@ -133,6 +133,31 @@ describe('FloatingVideo', () => {
     });
   });
 
+  it('starts a known clear channel without requesting DRM settings', () => {
+    useAuthStore.getState.mockReturnValueOnce({
+      accessToken: 'test-token',
+      user: { user_level: 10 },
+    });
+    useVideoStore.mockImplementation((selector) =>
+      selector({
+        isVisible: true,
+        streamUrl: '/proxy/ts/stream/clear-channel?output_format=mpegts',
+        contentType: 'live',
+        metadata: { hasDrm: false },
+        hideVideo: mockHideVideo,
+      })
+    );
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      render(<FloatingVideo />);
+      expect(mpegts.createPlayer).toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens the provider Widevine player instead of the MPEG-TS proxy', async () => {
     useAuthStore.getState.mockReturnValueOnce({
       accessToken: 'test-token',

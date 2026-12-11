@@ -17,6 +17,7 @@ from .models import (
     RecurringRecordingRule,
 )
 from apps.epg.serializers import EPGDataSerializer
+from apps.m3u.drm import drm_directives
 from core.models import StreamProfile
 from apps.epg.models import EPGData
 from django.db import connection, transaction
@@ -138,6 +139,7 @@ class LogoSerializer(serializers.ModelSerializer):
 # Stream
 #
 class StreamSerializer(serializers.ModelSerializer):
+    has_drm = serializers.SerializerMethodField()
     url = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -179,7 +181,11 @@ class StreamSerializer(serializers.ModelSerializer):
             "is_catchup",
             "catchup_days",
             "is_radio",
+            "has_drm",
         ]
+
+    def get_has_drm(self, obj):
+        return bool(drm_directives(obj.custom_properties))
 
     def get_fields(self):
         fields = super().get_fields()
@@ -514,6 +520,7 @@ class ChannelSerializer(serializers.ModelSerializer):
     effective_epg_data_id = serializers.SerializerMethodField()
     effective_stream_profile_id = serializers.SerializerMethodField()
     effective_is_radio = serializers.SerializerMethodField()
+    has_drm = serializers.SerializerMethodField()
 
     class Meta:
         model = Channel
@@ -549,6 +556,7 @@ class ChannelSerializer(serializers.ModelSerializer):
             "effective_epg_data_id",
             "effective_stream_profile_id",
             "effective_is_radio",
+            "has_drm",
         ]
 
     def _effective_value(self, obj, field_name):
@@ -643,6 +651,13 @@ class ChannelSerializer(serializers.ModelSerializer):
             self.fields["streams"] = field
             self.__dict__.pop("_readable_fields", None)
         return super().to_representation(instance)
+
+    def get_has_drm(self, obj):
+        # Missing prefetch means unknown. Avoid querying the stream graph here.
+        streams = getattr(obj, "_prefetched_objects_cache", {}).get("channelstream_set")
+        if streams is None:
+            return None
+        return any(drm_directives(link.stream.custom_properties) for link in streams)
 
     def get_stream_ids(self, obj):
         return [cs.stream_id for cs in obj.channelstream_set.all()]

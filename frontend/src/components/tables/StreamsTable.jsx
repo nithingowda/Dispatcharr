@@ -143,7 +143,11 @@ export const StreamRowActions = ({
       'Hash:',
       row.original.stream_hash
     );
-    handleWatchStream(row.original.stream_hash, row.original.name);
+    handleWatchStream(
+      row.original.stream_hash,
+      row.original.name,
+      row.original.has_drm
+    );
   }, [row.original, handleWatchStream]); // Add proper dependencies to ensure correct stream
 
   const iconSize =
@@ -1081,12 +1085,15 @@ const StreamsTable = ({ onReady }) => {
     });
   };
 
-  function handleWatchStream(streamHash, streamName) {
+  function handleWatchStream(streamHash, streamName, hasDrm) {
     let vidUrl = buildLiveStreamUrl(`/proxy/ts/stream/${streamHash}`);
     if (env_mode == 'dev') {
       vidUrl = `${window.location.protocol}//${window.location.hostname}:5656${vidUrl}`;
     }
-    showVideo(vidUrl, 'live', streamName ? { name: streamName } : null);
+    const meta = {};
+    if (streamName) meta.name = streamName;
+    if (hasDrm === false) meta.hasDrm = false;
+    showVideo(vidUrl, 'live', Object.keys(meta).length ? meta : null);
   }
 
   const onSortingChange = (column) => {

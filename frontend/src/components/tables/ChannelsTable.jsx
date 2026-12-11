@@ -793,7 +793,11 @@ const ChannelsTable = ({ onReady }) => {
       if (env_mode == 'dev') {
         url = `${window.location.protocol}//${window.location.hostname}:5656${uri}`;
       }
-      showVideo(url, 'live', { name: channel.name, channelId: channel.id });
+      showVideo(url, 'live', {
+        name: channel.name,
+        channelId: channel.id,
+        ...(channel.has_drm === false && { hasDrm: false }),
+      });
     },
     [env_mode, showVideo]
   );
