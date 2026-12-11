@@ -2,10 +2,12 @@
 
 import time
 import uuid
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from django.http import HttpResponse
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
@@ -105,6 +107,60 @@ class CatchupSessionApiTests(TestCase):
 
     def _create_url(self):
         return "/api/catchup/sessions/"
+
+    @patch.object(sessions.RedisClient, "get_client")
+    @patch("apps.timeshift.api_views.network_access_allowed", return_value=True)
+    def test_guide_uses_native_session_for_xtream_archive(self, _net, redis_mock):
+        redis_mock.return_value = self.redis
+        start = (timezone.now() - timedelta(hours=2)).isoformat()
+        response = self.client.post(
+            "/api/catchup/guide-playback/",
+            {"channel_uuid": str(self.channel.uuid), "start": start, "duration": 30},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["format"], "ts")
+        self.assertEqual(response.json()["duration"], 30)
+        self.assertIn("session_id=", response.json()["playback_url"])
+
+    @patch("apps.timeshift.api_views.network_access_allowed", return_value=True)
+    def test_guide_advertises_and_resolves_provider_m3u_archive_for_admin(self, _net):
+        admin = User.objects.create(username="archive-admin", user_level=User.UserLevel.ADMIN)
+        account = M3UAccount.objects.create(
+            name="archive-m3u",
+            account_type=M3UAccount.Types.STADNARD,
+            is_active=True,
+        )
+        channel = Channel.objects.create(name="M3U Archive")
+        stream = Stream.objects.create(
+            name=channel.name,
+            url="https://provider.example/live/619.m3u8",
+            m3u_account=account,
+            custom_properties={
+                "catchup": "default",
+                "catchup-days": "7",
+                "catchup-source": "https://provider.example/catchup/iptv/619.m3u8?utc={utc}",
+            },
+        )
+        ChannelStream.objects.create(channel=channel, stream=stream)
+        start = timezone.now() - timedelta(hours=2)
+        request = {"channel_uuid": str(channel.uuid), "start": start.isoformat()}
+        url = "/api/catchup/guide-playback/"
+        self.assertEqual(self.client.post(url, request, format="json").status_code, 404)
+
+        self.client.force_authenticate(user=admin)
+        summary = self.client.get("/api/channels/channels/summary/").json()
+        entry = next(row for row in summary if row["id"] == channel.pk)
+        self.assertEqual(entry["catchup_days"], 7)
+        self.assertNotIn("playback_url", entry)
+        response = self.client.post(url, request, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "format": "hls",
+            "playback_url": f"https://provider.example/catchup/iptv/619.m3u8?utc={int(start.timestamp())}",
+        })
+        request["start"] = (start - timedelta(days=7)).isoformat()
+        self.assertEqual(self.client.post(url, request, format="json").status_code, 404)
 
     @patch.object(sessions.RedisClient, "get_client")
     @patch("apps.timeshift.api_views.network_access_allowed", return_value=True)

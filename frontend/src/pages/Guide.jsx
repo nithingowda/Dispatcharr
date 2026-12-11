@@ -26,7 +26,7 @@ import {
   Title,
   Tooltip,
 } from '@mantine/core';
-import { Clock, Search, X } from 'lucide-react';
+import { Clock, History, Search, X } from 'lucide-react';
 import './guide.css';
 import useEPGsStore from '../store/epgs';
 import { useElementSize } from '@mantine/hooks';
@@ -41,6 +41,7 @@ import {
   calculateScrollPosition,
   calculateScrollPositionByTimeClick,
   calculateStart,
+  canWatchCatchup,
   CHANNEL_WIDTH,
   computeRowHeights,
   createRecording,
@@ -136,6 +137,7 @@ export default function TVChannelGuide({ startDate, endDate }) {
   const extendInflightRef = useRef({ forward: false, backward: false });
   const windowEpochRef = useRef(0);
   const [now, setNow] = useState(getNow());
+  const nowMs = convertToMs(now);
   const [selectedProgram, setSelectedProgram] = useState(null);
   const [selectedChannel, setSelectedChannel] = useState(null);
   const [recordingForProgram, setRecordingForProgram] = useState(null);
@@ -1239,6 +1241,14 @@ export default function TVChannelGuide({ startDate, endDate }) {
                       }}
                     ></div>
                   )}
+                  {canWatchCatchup(program, channel, nowMs) && (
+                    <History
+                      size={14}
+                      color="var(--mantine-color-cyan-4)"
+                      aria-label="Catch-up available"
+                      style={{ flexShrink: 0 }}
+                    />
+                  )}
                   {program.title}
                 </Group>
               </Text>
@@ -1373,7 +1383,7 @@ export default function TVChannelGuide({ startDate, endDate }) {
         </Box>
       );
     },
-    [handleProgramClick, recordingsByProgramId, start, timeFormat]
+    [handleProgramClick, nowMs, recordingsByProgramId, start, timeFormat]
   );
 
   const contentWidth = useMemo(
@@ -1775,6 +1785,11 @@ export default function TVChannelGuide({ startDate, endDate }) {
               recording={recordingForProgram}
               opened={!!selectedProgram}
               onClose={handleCloseModal}
+              catchupAvailable={canWatchCatchup(
+                selectedProgram,
+                selectedChannel,
+                nowMs
+              )}
               onRecord={
                 canManage
                   ? (program) => openRecordChoice(program, selectedChannel)

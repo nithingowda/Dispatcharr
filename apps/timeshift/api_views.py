@@ -12,7 +12,8 @@ from apps.channels.utils import get_channel_catchup_streams, is_catchup_enabled
 from core.utils import RedisClient
 from dispatcharr.utils import network_access_allowed
 
-from .helpers import MAX_DURATION_MINUTES, parse_catchup_timestamp
+from .guide import guide_provider_playback
+from .helpers import MAX_DURATION_MINUTES, parse_catchup_timestamp, programme_age_days
 from .sessions import (
     HANDSHAKE_TTL_SECONDS,
     SESSION_IDLE_TTL_SECONDS,
@@ -109,6 +110,9 @@ class CatchupSessionCreateAPIView(APIView):
         tags=["catchup"],
     )
     def post(self, request):
+        return self._create_playback(request)
+
+    def _create_playback(self, request, *, guide_preview=False):
         user = request.user
         if not network_access_allowed(request, "STREAMS", user):
             return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
@@ -123,7 +127,8 @@ class CatchupSessionCreateAPIView(APIView):
         body.is_valid(raise_exception=True)
 
         start = body.validated_data["start"].strip()
-        if parse_catchup_timestamp(start) is None:
+        timestamp = parse_catchup_timestamp(start)
+        if timestamp is None:
             return Response(
                 {"error": "Invalid start timestamp"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -135,6 +140,22 @@ class CatchupSessionCreateAPIView(APIView):
             # Same as XC live / catch-up playback: do not reveal whether the
             # channel exists when the user may not access it.
             raise Http404("Channel not found")
+
+        if guide_preview:
+            age_days = programme_age_days(start)
+            if not age_days:
+                return Response(
+                    {"error": "Catch-up playback requires a past programme"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            config = guide_provider_playback(user, channel, timestamp, age_days)
+            if config:
+                return Response(config, headers={"Cache-Control": "private, no-store"})
+            if age_days > channel.catchup_days:
+                return Response(
+                    {"error": "No archive is available for this programme"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
 
         if not channel.is_catchup:
             return Response(
@@ -161,10 +182,41 @@ class CatchupSessionCreateAPIView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+        data = CatchupSessionResponseSerializer(payload).data
         return Response(
-            CatchupSessionResponseSerializer(payload).data,
+            {**data, "format": "ts"} if guide_preview else data,
             status=status.HTTP_201_CREATED,
+            headers={"Cache-Control": "private, no-store"} if guide_preview else None,
         )
+
+
+class GuideCatchupPlaybackAPIView(CatchupSessionCreateAPIView):
+    @extend_schema(
+        description="Resolve an archived programme for playback in the TV Guide.",
+        request=CatchupSessionCreateSerializer,
+        responses={
+            200: inline_serializer(
+                name="GuideProviderCatchupPlayback",
+                fields={
+                    "playback_url": serializers.URLField(),
+                    "format": serializers.ChoiceField(choices=["hls", "dash"]),
+                    "widevine": serializers.BooleanField(required=False),
+                    "license_url": serializers.URLField(required=False),
+                },
+            ),
+            201: inline_serializer(
+                name="GuideCatchupSessionPlayback",
+                fields={
+                    "playback_url": serializers.CharField(),
+                    "format": serializers.ChoiceField(choices=["ts"]),
+                    "session_id": serializers.CharField(),
+                },
+            ),
+        },
+        tags=["catchup"],
+    )
+    def post(self, request):
+        return self._create_playback(request, guide_preview=True)
 
 
 class CatchupSessionDestroyAPIView(APIView):
