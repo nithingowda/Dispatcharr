@@ -183,6 +183,9 @@ describe('FloatingVideo', () => {
       render(<FloatingVideo />);
       const frame = await screen.findByTitle('Widevine channel preview');
       expect(frame.getAttribute('src')).toBe(playerUrl);
+      const openPlayer = screen.getByRole('link', { name: 'Open in JioTV Go' });
+      expect(openPlayer.getAttribute('href')).toBe(playerUrl);
+      expect(openPlayer.getAttribute('target')).toBe('_blank');
       expect(frame.getAttribute('allow')).toContain('encrypted-media');
       expect(fetchMock.mock.calls[0][0].pathname).toBe(
         '/proxy/ts/preview-drm/channel-id'

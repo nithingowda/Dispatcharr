@@ -67,6 +67,33 @@ export const getLivePlayerErrorMessage = (errorType, errorDetail) => {
   return 'Media codec not supported by your browser. This may be due to unsupported audio (AC3) or video codecs. Try Chrome or Edge.';
 };
 
+export const getDrmPlayerErrorMessage = (error, codes) => {
+  const code = error?.code;
+  if (typeof code !== 'number' || !codes) {
+    return error?.message || 'Could not start Widevine playback.';
+  }
+
+  switch (code) {
+    case codes.NO_RECOGNIZED_KEY_SYSTEMS:
+    case codes.REQUESTED_KEY_SYSTEM_CONFIG_UNAVAILABLE:
+      return 'The browser could not enable Widevine for this stream. Try Chrome with protected content enabled.';
+    case codes.NO_LICENSE_SERVER_GIVEN:
+      return 'The stream is missing a Widevine license server.';
+    case codes.LICENSE_REQUEST_FAILED:
+      return 'The Widevine license request failed. Check that the license server accepts requests from this browser.';
+    case codes.LICENSE_RESPONSE_REJECTED:
+      return 'The browser rejected the Widevine license response. Check the provider’s license configuration.';
+    case codes.BAD_HTTP_STATUS:
+    case codes.HTTP_ERROR:
+    case codes.TIMEOUT:
+      return 'Could not load the DASH manifest or video segments. Check the provider URL and browser access.';
+    case codes.DASH_INVALID_XML:
+      return 'The provider returned an invalid DASH manifest.';
+    default:
+      return `Widevine playback failed (Shaka error ${code}).`;
+  }
+};
+
 export const getVODPlayerErrorMessage = (error) => {
   if (!error) return 'Video playback error';
 

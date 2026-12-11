@@ -11,6 +11,7 @@ import {
   calculateNewDimensions,
   getClientCoordinates,
   getLivePlayerErrorMessage,
+  getDrmPlayerErrorMessage,
   getVODPlayerErrorMessage,
   getPlayerPrefs,
   savePlayerPrefs,
@@ -651,6 +652,7 @@ export default function FloatingVideo() {
         return;
       }
 
+      let drmErrorCodes;
       previewUrl.pathname = previewUrl.pathname.replace(
         livePath,
         '/proxy/ts/preview-drm/'
@@ -697,6 +699,7 @@ export default function FloatingVideo() {
 
         const { default: shaka } = await import('shaka-player');
         if (signal.aborted) return;
+        drmErrorCodes = shaka.util.Error.Code;
         shaka.polyfill.installAll();
         if (
           !shaka.Player.isBrowserSupported() ||
@@ -721,9 +724,7 @@ export default function FloatingVideo() {
           )
             return;
           setIsLoading(false);
-          setLoadError(
-            `Widevine playback failed (Shaka error ${event.detail.code}).`
-          );
+          setLoadError(getDrmPlayerErrorMessage(event.detail, drmErrorCodes));
         });
 
         const { volume, muted } = getPlayerPrefs();
@@ -746,11 +747,7 @@ export default function FloatingVideo() {
       } catch (error) {
         if (signal.aborted) return;
         setIsLoading(false);
-        setLoadError(
-          error.code
-            ? `Widevine playback failed (Shaka error ${error.code}).`
-            : error.message || 'Could not start Widevine playback.'
-        );
+        setLoadError(getDrmPlayerErrorMessage(error, drmErrorCodes));
       }
     };
 
@@ -1170,6 +1167,22 @@ export default function FloatingVideo() {
             </Text>
           ) : (
             <Box style={{ flex: 1 }} />
+          )}
+          {embeddedPlayer && (
+            <a
+              href={embeddedPlayer}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="floating-video-no-drag"
+              style={{
+                color: '#a5d8ff',
+                fontSize: 11,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              Open in JioTV Go
+            </a>
           )}
           <CloseButton
             onClick={handleClose}
