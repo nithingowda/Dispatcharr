@@ -516,7 +516,10 @@ const StreamConnectionCard = ({
       url = `${window.location.protocol}//${window.location.hostname}:5656${uri}`;
     }
 
-    showVideo(url, 'live', { name: actualChannel.name });
+    showVideo(url, 'live', {
+      name: actualChannel.name,
+      ...(actualChannel.has_drm === false && { hasDrm: false }),
+    });
   };
 
   if (location.pathname !== '/stats') {

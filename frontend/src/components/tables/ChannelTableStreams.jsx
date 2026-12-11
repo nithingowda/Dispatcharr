@@ -311,7 +311,8 @@ const StreamInfoCell = React.memo(
                 handleWatchStream(
                   stream.stream_hash || stream.id,
                   stream.name,
-                  stream.id
+                  stream.id,
+                  stream.has_drm
                 )
               }
               style={{ marginLeft: 2 }}
@@ -466,12 +467,13 @@ const ChannelStreams = ({ channel }) => {
   const env_mode = useSettingsStore((s) => s.environment.env_mode);
 
   const handleWatchStream = useCallback(
-    (streamHash, streamName, streamId) => {
+    (streamHash, streamName, streamId, hasDrm) => {
       let vidUrl = buildLiveStreamUrl(`/proxy/ts/stream/${streamHash}`);
       if (env_mode === 'dev') {
         vidUrl = `${window.location.protocol}//${window.location.hostname}:5656${vidUrl}`;
       }
       const meta = {};
+      if (hasDrm === false) meta.hasDrm = false;
       if (streamName) meta.name = streamName;
       if (streamId != null) meta.streamId = streamId;
       showVideo(vidUrl, 'live', Object.keys(meta).length ? meta : null);

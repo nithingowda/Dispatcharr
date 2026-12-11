@@ -134,6 +134,7 @@ export default function FloatingVideo() {
   const streamUrl = useVideoStore((s) => s.streamUrl);
   const contentType = useVideoStore((s) => s.contentType);
   const metadata = useVideoStore((s) => s.metadata);
+  const hasDrm = metadata?.hasDrm;
   const hideVideo = useVideoStore((s) => s.hideVideo);
 
   const videoRef = useRef(null);
@@ -628,6 +629,7 @@ export default function FloatingVideo() {
     const livePath = '/proxy/ts/stream/';
     const checkDrm =
       contentType !== 'vod' &&
+      hasDrm !== false &&
       !!accessToken &&
       user?.user_level >= USER_LEVELS.ADMIN &&
       (previewUrl.origin === window.location.origin ||
@@ -764,7 +766,7 @@ export default function FloatingVideo() {
       video?.removeEventListener('volumechange', handleVolumeChange);
       safeDestroyPlayer();
     };
-  }, [isVisible, streamUrl, contentType]);
+  }, [isVisible, streamUrl, contentType, hasDrm]);
 
   // Modified hideVideo handler to clean up player first
   const handleClose = (e) => {

@@ -17,6 +17,26 @@ def drm_default_profile():
     return None
 
 
+def drm_directives(properties):
+    if not isinstance(properties, dict):
+        return []
+    directives = properties.get("kodi_props")
+    if not isinstance(directives, list):
+        return []
+    directives = [
+        line for line in directives
+        if isinstance(line, str)
+        and line.startswith("#KODIPROP:inputstream.adaptive.")
+        and "\n" not in line and "\r" not in line
+    ]
+    if any(line.split("=", 1)[0].startswith((
+        "#KODIPROP:inputstream.adaptive.license_",
+        "#KODIPROP:inputstream.adaptive.drm",
+    )) for line in directives):
+        return directives
+    return []
+
+
 def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=None):
     """Return the provider URL, player directives, and metadata for the selected source."""
     if default_profile is None:
@@ -45,22 +65,10 @@ def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=No
 
         # Only the selected source can supply the directives for this URL.
         properties = stream.custom_properties
-        if not isinstance(properties, dict) or not url or not url.startswith(("http://", "https://")):
-            return None
-        directives = properties.get("kodi_props")
-        if not isinstance(directives, list):
-            return None
-        directives = [
-            line for line in directives
-            if isinstance(line, str)
-            and line.startswith("#KODIPROP:inputstream.adaptive.")
-            and "\n" not in line and "\r" not in line
-        ]
-        if any(line.split("=", 1)[0].startswith((
-            "#KODIPROP:inputstream.adaptive.license_",
-            "#KODIPROP:inputstream.adaptive.drm",
-        )) for line in directives):
-            return url, directives, properties
+        if url and url.startswith(("http://", "https://")):
+            directives = drm_directives(properties)
+            if directives:
+                return url, directives, properties
         return None
     return None
 

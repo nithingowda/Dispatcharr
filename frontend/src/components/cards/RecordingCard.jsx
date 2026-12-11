@@ -124,6 +124,7 @@ const RecordingCard = ({
     if (!channel) return;
     showVideo(getShowVideoUrl(channel, env_mode), 'live', {
       name: channel.name,
+      ...(channel.has_drm === false && { hasDrm: false }),
     });
   };
 
