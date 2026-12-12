@@ -1,3 +1,4 @@
+import { samplePlayback } from '../../utils/tables/browserMeasurement.js';
 import React, {
   useCallback,
   useEffect,
@@ -252,8 +253,29 @@ const RefreshStreamInfo = ({ channelId, streamId, refreshStats }) => {
     const signal = generation.current;
     const poll = async (method, remaining) => {
       try {
-        const result = await measureStream(channelId, streamId, method);
+        let result = await measureStream(channelId, streamId, method);
+        if (result.state === 'browser') {
+          const { lease } = result;
+          try {
+            const stats = await samplePlayback(result, signal);
+            signal.throwIfAborted();
+            result = await measureStream(channelId, streamId, 'POST', {
+              lease,
+              stats,
+            });
+          } catch {
+            await measureStream(channelId, streamId, 'POST', { lease }).catch(
+              () => {}
+            );
+            if (!signal.aborted) setState('browserFailed');
+            return;
+          }
+        }
         if (signal.aborted) return;
+        if (result.state === 'busy' && remaining > 0) {
+          timer.current = setTimeout(() => poll('POST', remaining - 1), 3000);
+          return;
+        }
         if (result.state === 'queued' && remaining > 0) {
           timer.current = setTimeout(() => poll('GET', remaining - 1), 3000);
           return;
@@ -278,6 +300,15 @@ const RefreshStreamInfo = ({ channelId, streamId, refreshStats }) => {
       >
         {state === 'queued' ? 'Measuring…' : 'Refresh Stream Info'}
       </Button>
+      {state === 'busy' && <Text size="xs">Measurement busy. Try again.</Text>}
+      {state === 'unsupported' && (
+        <Text size="xs">Check DRM passthrough and the Widevine source.</Text>
+      )}
+      {state === 'browserFailed' && (
+        <Text size="xs" c="red">
+          Browser measurement failed. Check HTTPS, Widevine and provider access.
+        </Text>
+      )}
       {state === 'failed' && (
         <Text size="xs" c="red">
           Measurement failed or provider busy.
@@ -435,7 +466,7 @@ const StreamInfoCell = React.memo(
               <>
                 {stream.stream_stats.variant_kbps && (
                   <Badge size="xs">
-                    Selected: {stream.stream_stats.variant_kbps} kbps
+                    Selected quality: {stream.stream_stats.variant_kbps} kbps
                   </Badge>
                 )}
                 {stream.stream_stats.downloaded_kbps && (
@@ -594,15 +625,6 @@ const ChannelStreams = ({ channel }) => {
     [patchChannelStreamStats]
   );
 
-  useEffect(() => {
-    const updated = ({ detail }) => {
-      if (dataRef.current?.some((stream) => stream.id === detail))
-        refreshStats({ ids: [detail], force: true });
-    };
-    window.addEventListener('drm-preview-stats', updated);
-    return () => window.removeEventListener('drm-preview-stats', updated);
-  }, [refreshStats]);
-
   // Refresh once when the row is expanded.
   useEffect(() => {
     refreshStats();
@@ -696,18 +718,13 @@ const ChannelStreams = ({ channel }) => {
             <StreamInfoCell
               stream={stream}
               measurement={
-                authUser.user_level === USER_LEVELS.ADMIN &&
-                (stream.has_drm ? (
-                  <Text size="xs" c="dimmed">
-                    Preview in Shaka for 10 s to measure
-                  </Text>
-                ) : (
+                authUser.user_level === USER_LEVELS.ADMIN && (
                   <RefreshStreamInfo
                     channelId={channel.id}
                     streamId={stream.id}
                     refreshStats={refreshStats}
                   />
-                ))
+                )
               }
               accountName={accountName}
               expandedAdvancedStatsRef={expandedAdvancedStatsRef}

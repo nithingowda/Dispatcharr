@@ -37,7 +37,7 @@ def drm_directives(properties):
     return []
 
 
-def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=None, include_stream=False):
+def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=None):
     """Return the provider URL, player directives, and metadata for the selected source."""
     if default_profile is None:
         return None
@@ -68,8 +68,7 @@ def drm_source(channel, default_profile, allowed_profiles, *, ordered_streams=No
         if url and url.startswith(("http://", "https://")):
             directives = drm_directives(properties)
             if directives:
-                result = (url, directives, properties)
-                return (result, stream) if include_stream else result
+                return url, directives, properties
         return None
     return None
 
