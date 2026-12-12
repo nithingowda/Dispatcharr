@@ -1,3 +1,7 @@
+import { samplePlayback } from '../../../utils/tables/browserMeasurement.js';
+vi.mock('../../../utils/tables/browserMeasurement.js', () => ({
+  samplePlayback: vi.fn(),
+}));
 import React from 'react';
 import {
   render,
@@ -354,12 +358,39 @@ describe('ChannelStreams', () => {
       expect(ChannelTableStreamsUtils.measureStream).not.toHaveBeenCalled();
     });
 
-    it('uses preview measurement instead of the manual button for DRM', () => {
-      const streams = [makeStream({ has_drm: true })];
-      setupMocks({ streams });
-      render(<ChannelStreams channel={makeChannel(streams)} />);
-      expect(screen.queryByText('Refresh Stream Info')).toBeNull();
-      expect(screen.getByText(/Preview in Shaka/)).toBeInTheDocument();
+    it('submits browser stats for a DRM measurement', async () => {
+      setupMocks();
+      const stats = { width: 1920, height: 1080, source_fps: 25 };
+      samplePlayback.mockResolvedValueOnce(stats);
+      ChannelTableStreamsUtils.measureStream
+        .mockResolvedValueOnce({ state: 'browser', lease: 'token' })
+        .mockResolvedValueOnce({ state: 'done' });
+      render(<ChannelStreams channel={makeChannel()} />);
+      fireEvent.click(screen.getByText('Refresh Stream Info'));
+      await screen.findByText('Measured');
+      expect(ChannelTableStreamsUtils.measureStream).toHaveBeenLastCalledWith(
+        'ch-1',
+        's-1',
+        'POST',
+        { lease: 'token', stats }
+      );
+    });
+
+    it('releases the lease without overwriting stats on browser errors', async () => {
+      setupMocks();
+      samplePlayback.mockRejectedValueOnce(new Error('failed'));
+      ChannelTableStreamsUtils.measureStream
+        .mockResolvedValueOnce({ state: 'browser', lease: 'token' })
+        .mockResolvedValueOnce({ state: 'cancelled' });
+      render(<ChannelStreams channel={makeChannel()} />);
+      fireEvent.click(screen.getByText('Refresh Stream Info'));
+      await screen.findByText(/Browser measurement failed/);
+      expect(ChannelTableStreamsUtils.measureStream).toHaveBeenLastCalledWith(
+        'ch-1',
+        's-1',
+        'POST',
+        { lease: 'token' }
+      );
     });
 
     it('measures only the selected stream and refreshes its stats', async () => {

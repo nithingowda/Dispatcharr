@@ -1,4 +1,3 @@
-import { observePreview } from '../utils/drmPreviewStats';
 // frontend/src/components/FloatingVideo.js
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Draggable from 'react-draggable';
@@ -268,7 +267,7 @@ export default function FloatingVideo() {
     const initialize = async () => {
       if (drmCleanupRef.current) await drmCleanupRef.current;
       if (signal.aborted) return;
-      let config, endpoint;
+      let config;
       let codes;
       let failed = false;
       const fail = (error) => {
@@ -298,7 +297,7 @@ export default function FloatingVideo() {
         if (isCatchupDash) {
           config = { manifest_url: streamUrl, license_url: catchupLicenseUrl };
         } else if (checkDrm) {
-          endpoint = new URL(
+          const endpoint = new URL(
             previewUrl.pathname.replace(livePath, '/proxy/ts/preview-drm/'),
             previewUrl
           );
@@ -414,43 +413,6 @@ export default function FloatingVideo() {
               : undefined;
         await player.load(url, contentType === 'live' ? undefined : 0, mime);
         if (signal.aborted || failed) return;
-        if (checkDrm && endpoint && config?.license_url && config.stream_id) {
-          observePreview(
-            player,
-            video,
-            shaka.net.NetworkingEngine.RequestType.SEGMENT,
-            signal,
-            async (stats) => {
-              try {
-                const token = useAuthStore.getState().accessToken;
-                if (!token || signal.aborted) return;
-                const response = await fetch(endpoint, {
-                  method: 'POST',
-                  headers: {
-                    Authorization: 'Bearer ' + token,
-                    'Content-Type': 'application/json',
-                  },
-                  body: JSON.stringify({ stream_id: config.stream_id, stats }),
-                  signal,
-                });
-                if (response.status === 200)
-                  window.dispatchEvent(
-                    new CustomEvent('drm-preview-stats', {
-                      detail: config.stream_id,
-                    })
-                  );
-                else
-                  console.warn(
-                    'DRM preview statistics were not saved',
-                    response.status
-                  );
-              } catch {
-                if (!signal.aborted)
-                  console.warn('Could not save DRM preview statistics');
-              }
-            }
-          );
-        }
         setIsLoading(false);
         setShowControls(true);
         video.play().catch(() => {});

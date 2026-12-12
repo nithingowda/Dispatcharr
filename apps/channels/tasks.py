@@ -4485,8 +4485,15 @@ def set_channels_tvg_ids_from_epg(self, channel_ids):
 @shared_task
 def measure_next_stream():
     from core.utils import RedisClient
-    from .measurement import QUEUE, process_one
+    from .measurement import LOCK, QUEUE, process_one
 
     redis = RedisClient.get_client()
-    if process_one(redis) and redis.zcard(QUEUE):
+    if process_one(redis):
+        if redis.zcard(QUEUE):
+            measure_next_stream.delay()
+    elif str(redis.get(LOCK) or "").startswith("browser:"):
+        # Recover even if the measuring tab closes before releasing its lease.
+        if redis.set(QUEUE + ":retry", 1, nx=True, ex=3):
+            measure_next_stream.apply_async(countdown=4)
+    elif redis.zcard(QUEUE) and not redis.exists(LOCK):
         measure_next_stream.delay()
