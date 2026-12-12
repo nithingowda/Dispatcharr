@@ -468,7 +468,7 @@ def _handle_redirect_stream(channel, channel_id, client_id, user, allowed_m3u_pr
             logger.warning(f"[{client_id}] Failed to release stream before redirect")
 
 
-@api_view(["GET"])
+@api_view(["GET", "POST"])
 @permission_classes([IsAdmin])
 def preview_drm(request, channel_id):
     """Describe browser playback for an authorized dashboard preview."""
@@ -492,14 +492,24 @@ def preview_drm(request, channel_id):
         if source.m3u_account is not None and not source.m3u_account.is_active:
             raise Http404
         streams = [source]
-    drm = drm_source(source, profile, allowed_profiles, ordered_streams=streams)
-    if drm is None:
-        return HttpResponse(status=204)
+    selected = drm_source(source, profile, allowed_profiles, ordered_streams=streams, include_stream=True)
+    if selected is None:
+        return HttpResponse(status=204 if request.method == "GET" else 409)
 
+    drm, stream = selected
     config = browser_drm_source(drm)
     if config is None:
         return JsonResponse({"error": "This DRM configuration is unsupported by the web player."}, status=422)
 
+    if request.method == "POST":
+        from apps.channels.preview_stats import save_preview_stats
+
+        if not isinstance(request.data, dict) or request.data.get("stream_id") != stream.pk:
+            return JsonResponse({"error": "The selected stream changed."}, status=409)
+        save_preview_stats(stream, request.data.get("stats"))
+        return JsonResponse({"state": "done"})
+
+    config["stream_id"] = stream.pk
     response = JsonResponse(config)
     response["Cache-Control"] = "private, no-store"
     return response

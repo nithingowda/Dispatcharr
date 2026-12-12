@@ -1238,6 +1238,9 @@ class ChannelViewSet(viewsets.ModelViewSet):
         channel = get_object_or_404(channels_queryset_for_user(Channel.objects.all(), request.user), pk=pk)
         stream = get_object_or_404(Stream.objects.filter(channels=channel), pk=stream_id)
         if request.method == "POST":
+            from apps.m3u.drm import drm_directives
+            if drm_directives(stream.custom_properties):
+                return Response({"detail": "Use the DRM preview to measure this stream."}, status=409)
             enqueue(stream.pk)
             return Response({"state": "queued"}, status=202)
         redis = RedisClient.get_client()

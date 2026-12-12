@@ -34,6 +34,8 @@ const shakaPlayer = vi.hoisted(() => ({
   destroy: vi.fn(),
   addEventListener: vi.fn(),
   registerRequestFilter: vi.fn(),
+  registerResponseFilter: vi.fn(),
+  unregisterResponseFilter: vi.fn(),
 }));
 vi.mock('shaka-player', () => ({
   default: {
@@ -43,6 +45,7 @@ vi.mock('shaka-player', () => ({
         return { ...shakaPlayer, getNetworkingEngine: () => shakaPlayer };
       }
     },
+    net: { NetworkingEngine: { RequestType: { SEGMENT: 1 } } },
     polyfill: { installAll: vi.fn() },
     util: { Error: { Code: {}, Severity: { CRITICAL: 2 } } },
   },
@@ -214,17 +217,16 @@ describe('FloatingVideo', () => {
     vi.stubGlobal('isSecureContext', true);
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn()
-        .mockResolvedValue({
-          status: 200,
-          ok: true,
-          json: async () => ({
-            manifest_url,
-            license_url,
-            player_url: 'https://provider.example/mpd/619',
-          }),
-        })
+      vi.fn().mockResolvedValue({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          manifest_url,
+          stream_id: 619,
+          license_url,
+          player_url: 'https://provider.example/mpd/619',
+        }),
+      })
     );
     Object.defineProperty(navigator, 'requestMediaKeySystemAccess', {
       configurable: true,
@@ -239,6 +241,7 @@ describe('FloatingVideo', () => {
           'application/dash+xml'
         )
       );
+      expect(shakaPlayer.registerResponseFilter).toHaveBeenCalledOnce();
       expect(shakaPlayer.configure).toHaveBeenCalledWith({
         drm: { servers: { 'com.widevine.alpha': license_url } },
       });
