@@ -1251,10 +1251,10 @@ export default class API {
     }
   }
 
-  static measureStream(channelId, streamId, method, body) {
+  static measureStream(channelId, streamId, method) {
     return request(
       `${host}/api/channels/channels/${channelId}/streams/${streamId}/measure/`,
-      { method, body }
+      { method }
     );
   }
 

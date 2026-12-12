@@ -1238,11 +1238,6 @@ class ChannelViewSet(viewsets.ModelViewSet):
         channel = get_object_or_404(channels_queryset_for_user(Channel.objects.all(), request.user), pk=pk)
         stream = get_object_or_404(Stream.objects.filter(channels=channel), pk=stream_id)
         if request.method == "POST":
-            from apps.m3u.drm import drm_directives
-            from .browser_measurement import browser_measurement
-
-            if "lease" in request.data or drm_directives(stream.custom_properties):
-                return browser_measurement(request, channel, stream, RedisClient.get_client())
             enqueue(stream.pk)
             return Response({"state": "queued"}, status=202)
         redis = RedisClient.get_client()
