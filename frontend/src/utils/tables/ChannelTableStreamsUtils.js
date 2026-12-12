@@ -109,3 +109,6 @@ export const getChannelStreamStats = (channelId, since, ids) => {
 export const reorderChannelStreams = (channelId, streamIds) => {
   return API.reorderChannelStreams(channelId, streamIds);
 };
+
+export const measureStream = (channelId, streamId, method) =>
+  API.measureStream(channelId, streamId, method);

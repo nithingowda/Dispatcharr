@@ -35,6 +35,7 @@ vi.mock('../../../utils/tables/ChannelTableStreamsUtils.js', () => ({
   })),
   formatStatKey: vi.fn((key) => key),
   formatStatValue: vi.fn((key, value) => String(value)),
+  measureStream: vi.fn(),
   getChannelStreamStats: vi.fn().mockResolvedValue([]),
   reorderChannelStreams: vi.fn().mockResolvedValue(undefined),
 }));
@@ -43,9 +44,9 @@ vi.mock('../../../utils/tables/ChannelTableStreamsUtils.js', () => ({
 vi.mock('@dnd-kit/core', () => ({
   closestCenter: vi.fn(),
   DndContext: vi.fn(({ children, onDragEnd }) => (
-  <div data-testid="dnd-context" data-ondragend={typeof onDragEnd}>
-    {children}
-  </div>
+    <div data-testid="dnd-context" data-ondragend={typeof onDragEnd}>
+      {children}
+    </div>
   )),
   KeyboardSensor: vi.fn(),
   MouseSensor: vi.fn(),
@@ -122,9 +123,7 @@ vi.mock('@mantine/core', () => ({
   Center: ({ children }) => <div data-testid="center">{children}</div>,
   Collapse: ({ children, in: open }) =>
     open ? <div data-testid="collapse-open">{children}</div> : null,
-  Flex: ({ children, style }) => (
-    <div style={style}>{children}</div>
-  ),
+  Flex: ({ children, style }) => <div style={style}>{children}</div>,
   Group: ({ children }) => <div>{children}</div>,
   Text: ({ children, size }) => (
     <span data-testid="text" data-size={size}>
@@ -344,6 +343,40 @@ describe('ChannelStreams', () => {
   // ── Stats fetching on mount ───────────────────────────────────────────────
 
   describe('stats fetching', () => {
+    it('reads cached stats without starting FFmpeg when expanded', async () => {
+      setupMocks();
+      render(<ChannelStreams channel={makeChannel()} />);
+      await waitFor(() =>
+        expect(ChannelTableStreamsUtils.getChannelStreamStats).toHaveBeenCalled()
+      );
+      expect(ChannelTableStreamsUtils.measureStream).not.toHaveBeenCalled();
+    });
+
+    it('measures only the selected stream and refreshes its stats', async () => {
+      setupMocks();
+      ChannelTableStreamsUtils.measureStream.mockResolvedValueOnce({
+        state: 'done',
+      });
+      render(<ChannelStreams channel={makeChannel()} />);
+      fireEvent.click(screen.getByText('Refresh Stream Info'));
+      expect(ChannelTableStreamsUtils.measureStream).toHaveBeenCalledWith(
+        'ch-1',
+        's-1',
+        'POST'
+      );
+      await waitFor(() =>
+        expect(
+          ChannelTableStreamsUtils.getChannelStreamStats
+        ).toHaveBeenCalledWith('ch-1', null, ['s-1'])
+      );
+    });
+
+    it('hides manual measurement from non-admins', () => {
+      setupMocks({ isAdmin: false });
+      render(<ChannelStreams channel={makeChannel()} />);
+      expect(screen.queryByText('Refresh Stream Info')).toBeNull();
+    });
+
     it('calls getChannelStreamStats on mount', async () => {
       setupMocks();
       render(<ChannelStreams channel={makeChannel()} />);
