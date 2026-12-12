@@ -4480,3 +4480,13 @@ def set_channels_tvg_ids_from_epg(self, channel_ids):
             'error': str(e)
         })
         raise
+
+
+@shared_task
+def measure_next_stream():
+    from core.utils import RedisClient
+    from .measurement import QUEUE, process_one
+
+    redis = RedisClient.get_client()
+    if process_one(redis) and redis.zcard(QUEUE):
+        measure_next_stream.delay()

@@ -1229,6 +1229,22 @@ class ChannelViewSet(viewsets.ModelViewSet):
     ordering_fields = ["channel_number", "name", "channel_group__name", "epg_data__name"]
     ordering = ["-channel_number"]
 
+    @action(detail=True, methods=["get", "post"], permission_classes=[IsAdmin],
+            url_path=r"streams/(?P<stream_id>[0-9]+)/measure")
+    def measure_stream(self, request, pk=None, stream_id=None):
+        from core.utils import RedisClient
+        from .measurement import QUEUE, enqueue
+
+        channel = get_object_or_404(channels_queryset_for_user(Channel.objects.all(), request.user), pk=pk)
+        stream = get_object_or_404(Stream.objects.filter(channels=channel), pk=stream_id)
+        if request.method == "POST":
+            enqueue(stream.pk)
+            return Response({"state": "queued"}, status=202)
+        redis = RedisClient.get_client()
+        if redis.zscore(QUEUE, stream.pk) is not None:
+            return Response({"state": "queued"})
+        return Response({"state": redis.get(f"{QUEUE}:result:{stream.pk}") or "expired"})
+
     def create(self, request, *args, **kwargs):
         """Override create to handle channel profile membership"""
         serializer = self.get_serializer(data=request.data)

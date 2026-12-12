@@ -64,6 +64,7 @@ import {
   formatStatKey,
   formatStatValue,
   getChannelStreamStats,
+  measureStream,
   reorderChannelStreams,
 } from '../../utils/tables/ChannelTableStreamsUtils.js';
 import AudioStreamBadge from '../AudioStreamBadge.jsx';
@@ -233,11 +234,69 @@ const StatsCategory = ({ categoryName, stats }) => {
   );
 };
 
+const RefreshStreamInfo = ({ channelId, streamId, refreshStats }) => {
+  const [state, setState] = useState('idle');
+  const timer = useRef(null);
+  const generation = useRef(null);
+  useEffect(() => {
+    setState('idle');
+    const controller = new AbortController();
+    generation.current = controller.signal;
+    return () => {
+      controller.abort();
+      clearTimeout(timer.current);
+    };
+  }, [channelId, streamId]);
+
+  const start = () => {
+    const signal = generation.current;
+    const poll = async (method, remaining) => {
+      try {
+        const result = await measureStream(channelId, streamId, method);
+        if (signal.aborted) return;
+        if (result.state === 'queued' && remaining > 0) {
+          timer.current = setTimeout(() => poll('GET', remaining - 1), 3000);
+          return;
+        }
+        if (result.state === 'done')
+          refreshStats({ ids: [streamId], force: true });
+        setState(result.state === 'queued' ? 'pending' : result.state);
+      } catch {
+        if (!signal.aborted) setState('failed');
+      }
+    };
+    setState('queued');
+    poll('POST', 60);
+  };
+  return (
+    <>
+      <Button
+        size="compact-xs"
+        variant="subtle"
+        disabled={state === 'queued'}
+        onClick={start}
+      >
+        {state === 'queued' ? 'Measuring…' : 'Refresh Stream Info'}
+      </Button>
+      {state === 'failed' && (
+        <Text size="xs" c="red">
+          Measurement failed or provider busy.
+        </Text>
+      )}
+      {state === 'pending' && (
+        <Text size="xs">Still queued. Reopen the channel later.</Text>
+      )}
+      {state === 'done' && <Text size="xs">Measured</Text>}
+    </>
+  );
+};
+
 // Extracted stream info cell — reads expandedAdvancedStats from a ref
 // so toggling advanced stats doesn't recreate the columns array.
 const StreamInfoCell = React.memo(
   ({
     stream,
+    measurement,
     accountName,
     expandedAdvancedStatsRef,
     toggleAdvancedStats,
@@ -320,6 +379,7 @@ const StreamInfoCell = React.memo(
               <Eye size={16} />
             </ActionIcon>
           </Tooltip>
+          {measurement}
         </Group>
 
         {/* Basic Stream Stats (always shown) */}
@@ -509,10 +569,12 @@ const ChannelStreams = ({ channel }) => {
         if (t && (since === null || t > since)) since = t;
       }
       const ids = opts && opts.ids;
-      getChannelStreamStats(channelId, since, ids).then((updates) => {
-        if (!updates || updates.length === 0) return;
-        patchChannelStreamStats(channelId, updates);
-      });
+      getChannelStreamStats(channelId, opts?.force ? null : since, ids).then(
+        (updates) => {
+          if (!updates || updates.length === 0) return;
+          patchChannelStreamStats(channelId, updates);
+        }
+      );
     },
     [patchChannelStreamStats]
   );
@@ -609,6 +671,15 @@ const ChannelStreams = ({ channel }) => {
           return (
             <StreamInfoCell
               stream={stream}
+              measurement={
+                authUser.user_level === USER_LEVELS.ADMIN && (
+                  <RefreshStreamInfo
+                    channelId={channel.id}
+                    streamId={stream.id}
+                    refreshStats={refreshStats}
+                  />
+                )
+              }
               accountName={accountName}
               expandedAdvancedStatsRef={expandedAdvancedStatsRef}
               toggleAdvancedStats={toggleAdvancedStats}
@@ -636,6 +707,8 @@ const ChannelStreams = ({ channel }) => {
     ],
     [
       m3uAccountsMap,
+      channel.id,
+      refreshStats,
       theme,
       authUser.user_level,
       toggleAdvancedStats,

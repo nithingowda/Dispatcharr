@@ -1251,6 +1251,13 @@ export default class API {
     }
   }
 
+  static measureStream(channelId, streamId, method) {
+    return request(
+      `${host}/api/channels/channels/${channelId}/streams/${streamId}/measure/`,
+      { method }
+    );
+  }
+
   /**
    * Fetches a stats delta for a channel's streams. Errors are swallowed
    * since this is a background refresh.
