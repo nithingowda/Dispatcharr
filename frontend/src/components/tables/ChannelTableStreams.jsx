@@ -431,6 +431,21 @@ const StreamInfoCell = React.memo(
               </>
             )}
 
+            {stream.stream_stats.stats_source === 'shaka' && (
+              <>
+                {stream.stream_stats.variant_kbps && (
+                  <Badge size="xs">
+                    Selected: {stream.stream_stats.variant_kbps} kbps
+                  </Badge>
+                )}
+                {stream.stream_stats.downloaded_kbps && (
+                  <Badge size="xs">
+                    Downloaded (10 s): {stream.stream_stats.downloaded_kbps}{' '}
+                    kbps
+                  </Badge>
+                )}
+              </>
+            )}
             {stream.stream_stats.ffmpeg_output_bitrate && (
               <>
                 <Text size="xs" c="dimmed" fw={500}>
@@ -579,6 +594,15 @@ const ChannelStreams = ({ channel }) => {
     [patchChannelStreamStats]
   );
 
+  useEffect(() => {
+    const updated = ({ detail }) => {
+      if (dataRef.current?.some((stream) => stream.id === detail))
+        refreshStats({ ids: [detail], force: true });
+    };
+    window.addEventListener('drm-preview-stats', updated);
+    return () => window.removeEventListener('drm-preview-stats', updated);
+  }, [refreshStats]);
+
   // Refresh once when the row is expanded.
   useEffect(() => {
     refreshStats();
@@ -672,13 +696,18 @@ const ChannelStreams = ({ channel }) => {
             <StreamInfoCell
               stream={stream}
               measurement={
-                authUser.user_level === USER_LEVELS.ADMIN && (
+                authUser.user_level === USER_LEVELS.ADMIN &&
+                (stream.has_drm ? (
+                  <Text size="xs" c="dimmed">
+                    Preview in Shaka for 10 s to measure
+                  </Text>
+                ) : (
                   <RefreshStreamInfo
                     channelId={channel.id}
                     streamId={stream.id}
                     refreshStats={refreshStats}
                   />
-                )
+                ))
               }
               accountName={accountName}
               expandedAdvancedStatsRef={expandedAdvancedStatsRef}

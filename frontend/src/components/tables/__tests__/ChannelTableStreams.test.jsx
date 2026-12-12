@@ -347,9 +347,19 @@ describe('ChannelStreams', () => {
       setupMocks();
       render(<ChannelStreams channel={makeChannel()} />);
       await waitFor(() =>
-        expect(ChannelTableStreamsUtils.getChannelStreamStats).toHaveBeenCalled()
+        expect(
+          ChannelTableStreamsUtils.getChannelStreamStats
+        ).toHaveBeenCalled()
       );
       expect(ChannelTableStreamsUtils.measureStream).not.toHaveBeenCalled();
+    });
+
+    it('uses preview measurement instead of the manual button for DRM', () => {
+      const streams = [makeStream({ has_drm: true })];
+      setupMocks({ streams });
+      render(<ChannelStreams channel={makeChannel(streams)} />);
+      expect(screen.queryByText('Refresh Stream Info')).toBeNull();
+      expect(screen.getByText(/Preview in Shaka/)).toBeInTheDocument();
     });
 
     it('measures only the selected stream and refreshes its stats', async () => {
