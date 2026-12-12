@@ -3,8 +3,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Draggable from 'react-draggable';
 import useVideoStore from '../store/useVideoStore';
 import useAuthStore from '../store/auth';
-import mpegts from 'mpegts.js';
-import Hls from 'hls.js';
 import { CloseButton, Flex, Loader, Text, Box } from '@mantine/core';
 import {
   applyConstraints,
@@ -16,12 +14,9 @@ import {
   getPlayerPrefs,
   savePlayerPrefs,
 } from '../utils/components/FloatingVideoUtils.js';
-import { computeBackoffDelay } from '../utils/backoff';
 import { USER_LEVELS } from '../constants';
 
-// Native <video src> cannot send Authorization headers. Append ?token= at playback
-// time (not when building the URL in cards/modals) so the JWT is fresh. hls.js
-// paths authenticate via xhrSetup instead and do not need this helper.
+// Progressive recordings use native src playback inside Shaka.
 const withRecordingAuthToken = (url) => {
   if (!url || typeof url !== 'string') return url;
   if (!url.includes('/api/channels/recordings/')) return url;
@@ -156,9 +151,7 @@ export default function FloatingVideo() {
   // Ref kept in sync with videoSize state for use inside event handlers
   // where closures over state would be stale.
   const videoSizeRef = useRef(null);
-  const reconnectAttemptsRef = useRef(0);
-  const reconnectTimeoutRef = useRef(null);
-
+  const abortRef = useRef(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [embeddedPlayer, setEmbeddedPlayer] = useState(null);
@@ -193,56 +186,13 @@ export default function FloatingVideo() {
   const VISIBLE_MARGIN = 48; // keep part of the window visible when dragging
   const HEADER_HEIGHT = 38; // height of the close button header area
   const ERROR_HEIGHT = 45; // approximate height of error message area when displayed
-  const MAX_LIVE_RECONNECT_ATTEMPTS = 5;
-  const LIVE_RECONNECT_BASE_DELAY_MS = 1000;
-  const LIVE_RECONNECT_MAX_DELAY_MS = 10000;
-
-  // Safely destroy the mpegts player to prevent errors
   const safeDestroyPlayer = () => {
-    try {
-      if (playerRef.current) {
-        setIsLoading(false);
-        setLoadError(null);
-
-        if (videoRef.current) {
-          videoRef.current.removeAttribute('src');
-          videoRef.current.load();
-        }
-
-        try {
-          playerRef.current.pause();
-        } catch (e) {
-          // Ignore pause errors
-        }
-
-        try {
-          playerRef.current.destroy();
-        } catch (error) {
-          if (
-            error.name !== 'AbortError' &&
-            !error.message?.includes('aborted')
-          ) {
-            console.log('Error during player destruction:', error.message);
-          }
-        } finally {
-          playerRef.current = null;
-        }
-      }
-    } catch (error) {
-      console.log('Error during player cleanup:', error);
-      playerRef.current = null;
-    }
-
-    // Clear overlay timer
-    if (overlayTimeoutRef.current) {
-      clearTimeout(overlayTimeoutRef.current);
-      overlayTimeoutRef.current = null;
-    }
-
-    if (reconnectTimeoutRef.current) {
-      clearTimeout(reconnectTimeoutRef.current);
-      reconnectTimeoutRef.current = null;
-    }
+    abortRef.current?.abort();
+    const player = playerRef.current;
+    playerRef.current = null;
+    if (player)
+      drmCleanupRef.current = Promise.resolve(player.destroy()).catch(() => {});
+    clearTimeout(overlayTimeoutRef.current);
   };
 
   // Start overlay auto-hide timer
@@ -255,376 +205,6 @@ export default function FloatingVideo() {
     }, 4000); // Hide after 4 seconds
   };
 
-  // Initialize VOD player (native HTML5 with enhanced controls)
-  const initializeVODPlayer = () => {
-    if (!videoRef.current || !streamUrl) return;
-
-    setIsLoading(true);
-    setLoadError(null);
-    setShowOverlay(false);
-    setShowControls(false);
-
-    if (!isCatchupHls) console.log('Initializing VOD player for:', streamUrl);
-
-    const video = videoRef.current;
-
-    // Enhanced video element configuration for VOD
-    video.preload = 'metadata';
-    video.crossOrigin = 'anonymous';
-
-    // Restore saved volume
-    const { volume: savedVolume, muted: savedMuted } = getPlayerPrefs();
-    if (typeof savedVolume === 'number') video.volume = savedVolume;
-    if (typeof savedMuted === 'boolean') video.muted = savedMuted;
-    // Always start playback from the beginning of the seekable range.
-    let hasSeekedToStart = false;
-    const seekToStart = () => {
-      if (hasSeekedToStart) return;
-      try {
-        let target = 0;
-        if (video.seekable && video.seekable.length > 0) {
-          target = video.seekable.start(0);
-        }
-        // Only apply if we're not already at/near the start.  Avoid
-        // setting currentTime when the video has no duration yet.
-        if (
-          Number.isFinite(target) &&
-          Math.abs((video.currentTime || 0) - target) > 0.25
-        ) {
-          video.currentTime = target;
-        }
-        hasSeekedToStart = true;
-      } catch {
-        // ignore
-      }
-    };
-
-    const handleLoadStart = () => setIsLoading(true);
-    const handleLoadedMetadata = () => {
-      seekToStart();
-    };
-    const handleLoadedData = () => {
-      setIsLoading(false);
-      // hls.js applies its `startPosition` after MEDIA_ATTACHED, which can
-      // run later than `loadedmetadata`. Re-seek here as a safety net so a
-      // hls.js live playlist doesn't snap to the live edge after our first
-      // seek attempt happened against an empty seekable range.
-      seekToStart();
-    };
-    const handleCanPlay = () => {
-      setIsLoading(false);
-      // Final fallback for the Safari native-HLS path where seekable.start(0)
-      // is sometimes only valid by the time `canplay` fires.
-      seekToStart();
-      // Auto-play for VOD content
-      video.play().catch((e) => {
-        console.log('Auto-play prevented:', e);
-        setLoadError('Auto-play was prevented. Click play to start.');
-      });
-      // Show overlay briefly when video is ready, then auto-hide
-      setShowOverlay(true);
-      startOverlayTimer();
-    };
-    const handleError = (e) => {
-      setIsLoading(false);
-
-      setLoadError(getVODPlayerErrorMessage(e.target.error));
-    };
-
-    // Enhanced progress tracking for VOD
-    const handleProgress = () => {
-      // if (video.buffered.length > 0) {
-      //   const bufferedEnd = video.buffered.end(video.buffered.length - 1);
-      //   const duration = video.duration;
-      //   if (duration > 0) {
-      //     const bufferedPercent = (bufferedEnd / duration) * 100;
-      //     // You could emit this to a store for UI feedback
-      //   }
-      // }
-    };
-
-    // Add event listeners
-    video.addEventListener('loadstart', handleLoadStart);
-    video.addEventListener('loadedmetadata', handleLoadedMetadata);
-    video.addEventListener('loadeddata', handleLoadedData);
-    video.addEventListener('canplay', handleCanPlay);
-    video.addEventListener('error', handleError);
-    video.addEventListener('progress', handleProgress);
-
-    // HLS handling: in-progress recordings expose .m3u8 playlists (and ended
-    // recordings whose MKV concat hasn't completed yet still serve via /hls/).
-    // Native <video src="*.m3u8"> only works on Safari/iOS, and even there it
-    // cannot follow a growing playlist with a useful seekable window.  Use
-    // hls.js when supported so the user gets a full DVR/timeshift window
-    // across all browsers.  The HLS playlist uses #EXT-X-PLAYLIST-TYPE=EVENT-
-    // style growth (omit_endlist + hls_list_size 0), so hls.js will treat the
-    // entire recorded duration as the seekable range while the recording is
-    // still in progress and as a complete VOD once it ends.
-    const isHls =
-      isCatchupHls ||
-      (typeof streamUrl === 'string' &&
-        (streamUrl.includes('.m3u8') ||
-          streamUrl.includes('/hls/index') ||
-          streamUrl.includes('application/vnd.apple.mpegurl')));
-    let hls = null;
-
-    if (isHls && Hls.isSupported()) {
-      try {
-        hls = new Hls({
-          // Open at the very beginning of the recording rather than the live
-          // edge.  Without this, an in-progress recording would start at "now"
-          // and hide everything already recorded.  hls.js applies this AFTER
-          // MEDIA_ATTACHED, so the listener-driven `seekToStart()` above is
-          // also kept as a safety net for the Safari native-HLS path and for
-          // edge cases where this initial-position logic loses to the user's
-          // first interaction.
-          startPosition: 0,
-          // Allow seeking back to the start of the recording, regardless of
-          // current playhead position.  Recordings can be hours long and the
-          // user may want to scrub anywhere; we explicitly disable buffer
-          // eviction by setting a very large back-buffer length.
-          backBufferLength: 90 * 60, // 90 minutes
-          maxBufferLength: 60,
-          maxMaxBufferLength: 600,
-          // Leave liveMaxLatencyDurationCount at the hls.js default (Infinity).
-          // A finite value forces the playhead to the live edge during playback.
-          enableWorker: true,
-          lowLatencyMode: false,
-          // Inject the JWT into every playlist + segment XHR.  Read the token
-          // from the auth store at request time rather than capturing the
-          // closure value at hls.js init, so a refreshed access token mid-
-          // playback is picked up on the next segment fetch.
-          xhrSetup: (xhr) => {
-            if (isCatchupHls) return;
-            const token = useAuthStore.getState().accessToken;
-            if (token) {
-              xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-            }
-          },
-        });
-        hls.on(Hls.Events.ERROR, (_evt, data) => {
-          if (data.fatal) {
-            // eslint-disable-next-line no-console
-            console.error('HLS fatal error:', data.type, data.details);
-            if (isCatchupHls && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-              setIsLoading(false);
-              setLoadError('Could not load the provider catch-up stream.');
-            } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-              try {
-                hls.startLoad();
-              } catch {
-                // ignore
-              }
-            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-              try {
-                hls.recoverMediaError();
-              } catch {
-                // ignore
-              }
-            } else {
-              setLoadError(`HLS playback error: ${data.details || data.type}`);
-            }
-          }
-        });
-        hls.attachMedia(video);
-        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-          hls.loadSource(streamUrl);
-        });
-      } catch (error) {
-        setIsLoading(false);
-        setLoadError(`HLS initialization error: ${error.message}`);
-        return;
-      }
-    } else if (isHls && video.canPlayType('application/vnd.apple.mpegurl')) {
-      // Safari path: native HLS support, including seekable DVR windows.
-      video.src = isCatchupHls ? streamUrl : withRecordingAuthToken(streamUrl);
-      video.load();
-    } else {
-      // Plain progressive file (MKV/MP4): native HTML5.
-      video.src = isCatchupHls ? streamUrl : withRecordingAuthToken(streamUrl);
-      video.load();
-    }
-
-    // Store cleanup function
-    playerRef.current = {
-      destroy: () => {
-        video.removeEventListener('loadstart', handleLoadStart);
-        video.removeEventListener('loadedmetadata', handleLoadedMetadata);
-        video.removeEventListener('loadeddata', handleLoadedData);
-        video.removeEventListener('canplay', handleCanPlay);
-        video.removeEventListener('error', handleError);
-        video.removeEventListener('progress', handleProgress);
-        if (hls) {
-          try {
-            hls.destroy();
-          } catch {
-            // ignore
-          }
-        }
-        video.removeAttribute('src');
-        video.load();
-      },
-    };
-  };
-
-  // Initialize live stream player (mpegts.js)
-  const initializeLivePlayer = () => {
-    if (!videoRef.current || !streamUrl) return;
-
-    setIsLoading(true);
-    setLoadError(null);
-    setShowControls(false);
-
-    try {
-      const features = mpegts.getFeatureList();
-      if (!(isCatchupTs ? features.msePlayback : features.mseLivePlayback)) {
-        setIsLoading(false);
-        setLoadError(
-          "Your browser doesn't support live video streaming. Please try Chrome or Edge."
-        );
-        return;
-      }
-
-      // mpegts.js workers run in WorkerGlobalScope where relative URLs are
-      // not resolved against the page origin. Always pass an absolute URL.
-      const absoluteStreamUrl =
-        streamUrl.startsWith('/') && typeof window !== 'undefined'
-          ? `${window.location.origin}${streamUrl}`
-          : streamUrl;
-
-      // Read the JWT from the auth store at player-creation time rather than
-      // relying on the closure-captured `accessToken` value.  mpegts.js has
-      // no per-request setup hook (unlike hls.js's xhrSetup), so this header
-      // is baked into the IO loader for the life of the player; we just want
-      // to be sure we use the freshest token available at the moment of
-      // connection rather than whatever React-render snapshot we closed over.
-      const liveAccessToken = useAuthStore.getState().accessToken;
-
-      const player = mpegts.createPlayer(
-        {
-          type: 'mpegts',
-          url: absoluteStreamUrl,
-          isLive: !isCatchupTs,
-          cors: true,
-        },
-        {
-          enableWorker: true,
-          enableStashBuffer: false,
-          liveBufferLatencyChasing: false,
-          liveSync: false,
-          autoCleanupSourceBuffer: !isCatchupTs,
-          autoCleanupMaxBackwardDuration: 120,
-          autoCleanupMinBackwardDuration: 60,
-          reuseRedirectedURL: true,
-          headers: !isCatchupTs && liveAccessToken
-            ? { Authorization: `Bearer ${liveAccessToken}` }
-            : undefined,
-        }
-      );
-
-      player.attachMediaElement(videoRef.current);
-
-      // Restore saved volume
-      const { volume: savedVolume, muted: savedMuted } = getPlayerPrefs();
-      if (typeof savedVolume === 'number')
-        videoRef.current.volume = savedVolume;
-      if (typeof savedMuted === 'boolean') videoRef.current.muted = savedMuted;
-
-      // Active before load() so sync events from this instance pass the guard.
-      playerRef.current = player;
-
-      player.on(mpegts.Events.LOADING_COMPLETE, () => {
-        // Ignore events from a player that reconnect already replaced.
-        if (playerRef.current !== player) return;
-        setIsLoading(false);
-      });
-
-      player.on(mpegts.Events.METADATA_ARRIVED, () => {
-        if (playerRef.current !== player) return;
-        setIsLoading(false);
-      });
-
-      player.on(mpegts.Events.ERROR, (errorType, errorDetail) => {
-        if (playerRef.current !== player) return;
-        setIsLoading(false);
-
-        if (errorType === 'NetworkError' && errorDetail?.includes('aborted')) {
-          return;
-        }
-
-        console.error('Player error:', errorType, errorDetail);
-
-        // mpegts.js has no partial recovery; NetworkError is the only transient
-        // class worth a full destroy + rebuild.
-        if (
-          !isCatchupTs &&
-          errorType === 'NetworkError' &&
-          reconnectAttemptsRef.current < MAX_LIVE_RECONNECT_ATTEMPTS
-        ) {
-          if (reconnectTimeoutRef.current) return;
-
-          reconnectAttemptsRef.current += 1;
-          const attempt = reconnectAttemptsRef.current;
-          // attempt is 1-based; backoff helper is 0-based. No jitter: live
-          // playback prefers a predictable recreate cadence.
-          const delay = computeBackoffDelay(attempt - 1, {
-            initialMs: LIVE_RECONNECT_BASE_DELAY_MS,
-            maxMs: LIVE_RECONNECT_MAX_DELAY_MS,
-            factor: 2,
-            jitter: 0,
-          });
-
-          // Destroy first (frees the failed session); set message after because
-          // safeDestroyPlayer clears loadError.
-          safeDestroyPlayer();
-          setLoadError(
-            `Connection lost, reconnecting... (attempt ${attempt}/${MAX_LIVE_RECONNECT_ATTEMPTS})`
-          );
-          reconnectTimeoutRef.current = setTimeout(() => {
-            reconnectTimeoutRef.current = null;
-            initializeLivePlayer();
-          }, delay);
-        } else {
-          setLoadError(getLivePlayerErrorMessage(errorType, errorDetail));
-        }
-      });
-
-      player.on(mpegts.Events.MEDIA_INFO, () => {
-        if (playerRef.current !== player) return;
-        setIsLoading(false);
-        reconnectAttemptsRef.current = 0;
-        if (isCatchupTs) setShowControls(true);
-        try {
-          player.play().catch((e) => {
-            if (playerRef.current !== player) return;
-            console.log('Auto-play prevented:', e);
-            setLoadError('Auto-play was prevented. Click play to start.');
-          });
-        } catch (e) {
-          if (playerRef.current !== player) return;
-          console.log('Error during play:', e);
-          setLoadError(`Playback error: ${e.message}`);
-        }
-      });
-
-      player.load();
-    } catch (error) {
-      setIsLoading(false);
-      console.error('Error initializing player:', error);
-
-      if (
-        error.message?.includes('codec') ||
-        error.message?.includes('format')
-      ) {
-        setLoadError(
-          'Codec not supported by your browser. Please try a different browser (Chrome/Edge recommended).'
-        );
-      } else {
-        setLoadError(`Initialization error: ${error.message}`);
-      }
-    }
-  };
-
   useEffect(() => {
     setEmbeddedPlayer(null);
     if (!isVisible || !streamUrl) {
@@ -633,142 +213,213 @@ export default function FloatingVideo() {
     }
 
     safeDestroyPlayer();
-    reconnectAttemptsRef.current = 0;
 
     const controller = new AbortController();
+    abortRef.current = controller;
     const { signal } = controller;
     const video = videoRef.current;
     const { accessToken, user } = useAuthStore.getState();
     const previewUrl = new URL(streamUrl, window.location.href);
     const livePath = '/proxy/ts/stream/';
-    const checkDrm =
+    const local = (url) =>
+      url.origin === window.location.origin ||
+      (import.meta.env.DEV &&
+        url.hostname === window.location.hostname &&
+        url.protocol === window.location.protocol &&
+        url.port === '5656');
+    const proxy =
       contentType === 'live' &&
-      hasDrm !== false &&
-      !!accessToken &&
-      user?.user_level >= USER_LEVELS.ADMIN &&
-      (previewUrl.origin === window.location.origin ||
-        (import.meta.env.DEV &&
-          previewUrl.hostname === window.location.hostname &&
-          previewUrl.protocol === window.location.protocol &&
-          previewUrl.port === '5656')) &&
+      local(previewUrl) &&
       previewUrl.pathname.startsWith(livePath);
+    const checkDrm =
+      proxy &&
+      hasDrm !== false &&
+      accessToken &&
+      user?.user_level >= USER_LEVELS.ADMIN;
+    const recording = (url) =>
+      local(url) && url.pathname.startsWith('/api/channels/recordings/');
+    const vod = contentType === 'vod';
+    const hls = proxy || isCatchupHls || /\.m3u8|\/hls\/index/i.test(streamUrl);
+    if (proxy) {
+      previewUrl.searchParams.set('output_format', 'hls');
+      previewUrl.searchParams.set('skip_redirect', 'true');
+    }
+    setIsLoading(true);
+    setLoadError(null);
+    setShowOverlay(false);
+    const ready = () => {
+      setIsLoading(false);
+      setShowOverlay(true);
+      startOverlayTimer();
+    };
+    if (vod) {
+      video.addEventListener('canplay', ready, { signal, once: true });
+      video.addEventListener(
+        'error',
+        () => {
+          setIsLoading(false);
+          setLoadError(getVODPlayerErrorMessage(video.error));
+        },
+        { signal }
+      );
+    }
 
     const initialize = async () => {
       if (drmCleanupRef.current) await drmCleanupRef.current;
       if (signal.aborted) return;
-      if (contentType === 'vod' || isCatchupHls) {
-        initializeVODPlayer();
-        return;
-      }
-      if (!checkDrm && !isCatchupDash) {
-        initializeLivePlayer();
-        return;
-      }
-
-      let drmErrorCodes;
-      previewUrl.pathname = previewUrl.pathname.replace(
-        livePath,
-        '/proxy/ts/preview-drm/'
-      );
-      previewUrl.search = '';
-      previewUrl.hash = '';
-      setIsLoading(true);
-      setLoadError(null);
+      let config;
+      let codes;
+      let failed = false;
+      const fail = (error) => {
+        if (signal.aborted || failed) return;
+        failed = true;
+        setIsLoading(false);
+        if (
+          config?.player_url &&
+          window.isSecureContext &&
+          /^https:\/\//i.test(config.player_url)
+        ) {
+          safeDestroyPlayer();
+          setEmbeddedPlayer(config.player_url);
+          return;
+        }
+        setLoadError(
+          config?.license_url && codes
+            ? getDrmPlayerErrorMessage(error, codes)
+            : error?.code
+              ? 'Shaka playback failed (code ' +
+                error.code +
+                '). Check the stream and browser codec support.'
+              : error?.message || 'Could not load preview.'
+        );
+      };
       try {
-        let config;
         if (isCatchupDash) {
           config = { manifest_url: streamUrl, license_url: catchupLicenseUrl };
-        } else {
-          const response = await fetch(previewUrl, {
-            headers: { Authorization: `Bearer ${accessToken}` },
+        } else if (checkDrm) {
+          const endpoint = new URL(
+            previewUrl.pathname.replace(livePath, '/proxy/ts/preview-drm/'),
+            previewUrl
+          );
+          const response = await fetch(endpoint, {
+            headers: { Authorization: 'Bearer ' + accessToken },
             signal,
           });
-          if (signal.aborted) return;
-          if ([204, 401, 403, 404].includes(response.status)) {
-            initializeLivePlayer();
-            return;
+          if (![204, 401, 403, 404].includes(response.status)) {
+            if (!response.ok)
+              throw new Error('Could not check DRM playback settings.');
+            config = await response.json();
           }
-          if (!response.ok) {
-            throw new Error(
-              response.status === 422
-                ? 'This DRM configuration is unsupported by the web player.'
-                : 'Could not check DRM playback settings.'
-            );
-          }
-
-          config = await response.json();
           if (signal.aborted) return;
         }
-        const widevine = !isCatchupDash || requiresWidevine;
+        const widevine = Boolean(config?.license_url || requiresWidevine);
         if (widevine && !window.isSecureContext) {
           throw new Error(
             'Open Dispatcharr over HTTPS to preview Widevine channels.'
           );
         }
-        if (config.player_url) {
-          if (new URL(config.player_url).protocol !== 'https:') {
-            throw new Error(
-              'The provider player must also be available over HTTPS.'
-            );
-          }
-          setEmbeddedPlayer(config.player_url);
+        if (config && !config.manifest_url)
+          throw new Error('Missing DASH manifest.');
+        // A standalone Xtream TS session has no playlist. Preserve seeking on
+        // browsers where Shaka cannot delegate raw TS to the media element.
+        if (isCatchupTs && !video.canPlayType('video/mp2t')) {
+          const { default: ts } = await import('mpegts.js');
+          if (signal.aborted) return;
+          const archive = ts.createPlayer({
+            type: 'mpegts',
+            url: previewUrl.href,
+            isLive: false,
+          });
+          playerRef.current = archive;
+          archive.on(ts.Events.ERROR, (type, detail) =>
+            fail(new Error(getLivePlayerErrorMessage(type, detail)))
+          );
+          archive.attachMediaElement(video);
+          archive.load();
           setIsLoading(false);
+          setShowControls(true);
+          video.play().catch(() => {});
           return;
         }
-
         const { default: shaka } = await import('shaka-player');
         if (signal.aborted) return;
-        drmErrorCodes = shaka.util.Error.Code;
+        codes = shaka.util.Error.Code;
         shaka.polyfill.installAll();
         if (
           !shaka.Player.isBrowserSupported() ||
           (widevine && !navigator.requestMediaKeySystemAccess)
         ) {
           throw new Error(
-            'Widevine playback requires a compatible browser, such as Chrome.'
+            'This browser cannot play the requested Shaka stream.'
           );
         }
 
         const player = new shaka.Player();
-        playerRef.current = {
-          pause: () => video.pause(),
-          destroy: () => {
-            drmCleanupRef.current = player.destroy().catch(() => {});
-          },
-        };
+        playerRef.current = player;
         player.addEventListener('error', (event) => {
-          if (
-            signal.aborted ||
-            event.detail.severity !== shaka.util.Error.Severity.CRITICAL
-          )
-            return;
-          setIsLoading(false);
-          setLoadError(getDrmPlayerErrorMessage(event.detail, drmErrorCodes));
+          if (event.detail.severity === shaka.util.Error.Severity.CRITICAL)
+            fail(event.detail);
         });
-
         const { volume, muted } = getPlayerPrefs();
         if (typeof volume === 'number') video.volume = volume;
         if (typeof muted === 'boolean') video.muted = muted;
         await player.attach(video);
         if (signal.aborted) return;
-        if (config.license_url) {
+        const retryParameters = {
+          maxAttempts: 6,
+          baseDelay: 1000,
+          backoffFactor: 2,
+        };
+        player.configure({
+          manifest: { retryParameters },
+          streaming: { retryParameters },
+        });
+        if (config?.license_url) {
           player.configure({
             drm: { servers: { 'com.widevine.alpha': config.license_url } },
           });
         }
-        await player.load(
-          config.manifest_url,
-          isCatchupDash ? 0 : undefined,
-          'application/dash+xml'
-        );
-        if (signal.aborted) return;
+        if (!config && (proxy || (vod && recording(previewUrl) && hls))) {
+          player
+            .getNetworkingEngine()
+            .registerRequestFilter((_type, request) => {
+              const token = useAuthStore.getState().accessToken;
+              if (
+                token &&
+                request.uris.every((uri) => {
+                  const url = new URL(uri, window.location.href);
+                  return proxy
+                    ? url.origin === previewUrl.origin &&
+                        url.pathname === previewUrl.pathname
+                    : recording(url);
+                })
+              )
+                request.headers.Authorization = 'Bearer ' + token;
+            });
+        }
+        const url =
+          config?.manifest_url ||
+          (proxy
+            ? previewUrl.href
+            : vod && recording(previewUrl) && !hls
+              ? withRecordingAuthToken(streamUrl)
+              : streamUrl);
+        const mime = config
+          ? 'application/dash+xml'
+          : hls
+            ? 'application/x-mpegurl'
+            : isCatchupTs
+              ? 'video/mp2t'
+              : undefined;
+        await player.load(url, contentType === 'live' ? undefined : 0, mime);
+        if (signal.aborted || failed) return;
         setIsLoading(false);
         setShowControls(true);
         video.play().catch(() => {});
       } catch (error) {
         if (signal.aborted) return;
         setIsLoading(false);
-        setLoadError(getDrmPlayerErrorMessage(error, drmErrorCodes));
+        fail(error);
       }
     };
 
@@ -785,8 +436,15 @@ export default function FloatingVideo() {
       safeDestroyPlayer();
     };
   }, [
-    isVisible, streamUrl, contentType, hasDrm, catchupLicenseUrl,
-    requiresWidevine, isCatchupHls, isCatchupDash, isCatchupTs,
+    isVisible,
+    streamUrl,
+    contentType,
+    hasDrm,
+    catchupLicenseUrl,
+    requiresWidevine,
+    isCatchupHls,
+    isCatchupDash,
+    isCatchupTs,
   ]);
 
   // Modified hideVideo handler to clean up player first

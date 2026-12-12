@@ -105,7 +105,7 @@ def browser_drm_source(drm):
         query = dict(parse_qsl(manifest.query))
         query["pm"] = "hd"
         player_url = urlunsplit((manifest.scheme, manifest.netloc, path, urlencode(query), ""))
-        return {"player_url": player_url}
+        return {"player_url": player_url, "manifest_url": manifest_url, "license_url": license_url}
 
     if properties.get("manifest_type") not in ("mpd", "dash") and not manifest.path.endswith(".mpd"):
         return None

@@ -1,8 +1,8 @@
 export const PLAYER_PREFS_KEY = 'dispatcharr-player-prefs';
 
 /**
- * Build a live-stream preview URL: forces mpegts output (required for
- * mpegts.js) and skip_redirect=true (serve via a profile-scoped stream
+ * Build a live-stream preview URL: requests HLS for
+ * Shaka and skip_redirect=true (serve via a profile-scoped stream
  * worker instead of a Redirect 302). Honored server-side only for that
  * exact value, for Standard/Admin on /proxy/ts/stream/. Ignored for XC
  * requests and Streamer accounts.
@@ -10,7 +10,7 @@ export const PLAYER_PREFS_KEY = 'dispatcharr-player-prefs';
 export const buildLiveStreamUrl = (path) => {
   const prefs = getPlayerPrefs();
   const params = new URLSearchParams({
-    output_format: 'mpegts',
+    output_format: 'hls',
     skip_redirect: 'true',
   });
   const profileId = prefs.webPlayerOutputProfileId;

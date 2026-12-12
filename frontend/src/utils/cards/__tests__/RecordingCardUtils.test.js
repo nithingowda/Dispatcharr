@@ -148,12 +148,12 @@ describe('RecordingCardUtils', () => {
   });
 
   describe('getShowVideoUrl', () => {
-    it('returns proxy URL with mpegts output format for channel', () => {
+    it('returns proxy URL with hls output format for channel', () => {
       const channel = { uuid: 'channel-123' };
       const result = getShowVideoUrl(channel, 'production');
 
       expect(result).toBe(
-        '/proxy/ts/stream/channel-123?output_format=mpegts&skip_redirect=true'
+        '/proxy/ts/stream/channel-123?output_format=hls&skip_redirect=true'
       );
     });
 
@@ -166,7 +166,7 @@ describe('RecordingCardUtils', () => {
       const result = getShowVideoUrl(channel, 'production');
 
       expect(result).toBe(
-        '/proxy/ts/stream/channel-123?output_format=mpegts&skip_redirect=true&output_profile=5'
+        '/proxy/ts/stream/channel-123?output_format=hls&skip_redirect=true&output_profile=5'
       );
     });
 
@@ -175,7 +175,7 @@ describe('RecordingCardUtils', () => {
       const result = getShowVideoUrl(channel, 'dev');
 
       expect(result).toMatch(
-        /^https?:\/\/.*:5656\/proxy\/ts\/stream\/channel-123\?output_format=mpegts&skip_redirect=true$/
+        /^https?:\/\/.*:5656\/proxy\/ts\/stream\/channel-123\?output_format=hls&skip_redirect=true$/
       );
     });
   });
