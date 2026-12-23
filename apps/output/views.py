@@ -55,21 +55,29 @@ def get_client_identifier(request):
     return client_id_hash, client_ip, user_agent
 
 
+def _kodi_prop_lines(stream):
+    """Return the ``#KODIPROP`` lines saved for a stream on import, ready to print."""
+    kodi_props = (stream.custom_properties or {}).get("kodi_props")
+    if not isinstance(kodi_props, list):
+        return ""
+    return "".join(f"#KODIPROP:{prop}\n" for prop in kodi_props)
+
+
 def _direct_m3u_provider_url(streams, allowed_m3u_profiles):
     """Resolve a provider URL for ``direct=true`` M3U output.
 
     When ``allowed_m3u_profiles`` is set, walk streams in channel order and use
     the first stream whose M3U account has an allowed profile, applying that
-    profile's credential/URL transform. Returns ``(None, False, 0)`` when no
+    profile's credential/URL transform. Returns ``(None, False, 0, "")`` when no
     stream is usable (caller should omit the channel).
 
     When unrestricted (``allowed_m3u_profiles is None``), keep historical
     behavior: the first stream's stored URL, or ``None`` if missing.
 
-    Returns ``(url, is_catchup, catchup_days)`` for the stream whose URL was
-    used. The channel rollup may describe a different stream, so only this
-    stream's own XC catch-up flags are returned (``catchup="xc"`` only applies
-    to ``/live/`` URLs).
+    Returns ``(url, is_catchup, catchup_days, kodi_prop_lines)`` for the stream
+    whose URL was used. The channel rollup may describe a different stream, so
+    only this stream's own XC catch-up flags and ``#KODIPROP`` lines are returned
+    (``catchup="xc"`` only applies to ``/live/`` URLs).
     """
     from apps.m3u.models import M3UAccount
     from apps.proxy.live_proxy.url_utils import _resolve_live_stream_url
@@ -91,13 +99,17 @@ def _direct_m3u_provider_url(streams, allowed_m3u_profiles):
                 continue
             url = _resolve_live_stream_url(stream, account, profile)
             if url:
-                return (url, *_catchup(stream, account))
-        return None, False, 0
+                return (url, *_catchup(stream, account), _kodi_prop_lines(stream))
+        return None, False, 0, ""
 
     stream = streams[0] if streams else None
     if stream and stream.url:
-        return (stream.url, *_catchup(stream, stream.m3u_account))
-    return None, False, 0
+        return (
+            stream.url,
+            *_catchup(stream, stream.m3u_account),
+            _kodi_prop_lines(stream),
+        )
+    return None, False, 0, ""
 
 def m3u_endpoint(request, profile_name=None, user=None):
     logger.debug("m3u_endpoint called: method=%s, profile=%s", request.method, profile_name)
@@ -331,10 +343,14 @@ def generate_m3u(request, profile_name=None, user=None):
         direct_provider_url = None
         direct_stream_is_catchup = False
         direct_stream_catchup_days = 0
+        kodi_prop_lines = ""  # stays empty unless a direct provider URL is emitted
         if use_direct_urls:
-            direct_provider_url, direct_stream_is_catchup, direct_stream_catchup_days = (
-                _direct_m3u_provider_url(channel.streams.all(), allowed_m3u_profiles)
-            )
+            (
+                direct_provider_url,
+                direct_stream_is_catchup,
+                direct_stream_catchup_days,
+                kodi_prop_lines,
+            ) = _direct_m3u_provider_url(channel.streams.all(), allowed_m3u_profiles)
             # Allowlisted users only get channels they can actually open with a
             # permitted provider profile. Unrestricted direct keeps the old
             # first-stream / proxy-fallback behavior when no URL is resolved.
@@ -435,7 +451,7 @@ def generate_m3u(request, profile_name=None, user=None):
             # Standard behavior - use proxy URL
             stream_url = f"{_stream_url_prefix}{channel.uuid}{proxy_qs_suffix}"
 
-        m3u_lines.append(extinf_line + stream_url + "\n")
+        m3u_lines.append(extinf_line + kodi_prop_lines + stream_url + "\n")
 
     m3u_content = "".join(m3u_lines)
 

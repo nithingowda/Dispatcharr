@@ -676,11 +676,12 @@ def iter_m3u_entries(lines):
     - ``#EXTGRP`` — sets ``attributes["group-title"]`` when no ``group-title``
       attribute was present on the ``#EXTINF`` line (explicit attribute wins).
     - ``#EXTVLCOPT`` — stored as a list under the ``vlc_opts`` key.
+    - ``#KODIPROP`` — stored as a list under the ``kodi_props`` key.
 
-    Unknown directives (``#KODIPROP``, etc.) and blank lines are
-    silently skipped while keeping the pending entry intact.  A second ``#EXTINF``
-    before a URL discards the first entry with a warning.  A trailing ``#EXTINF``
-    at end-of-file with no URL is also discarded.
+    Unknown directives and blank lines are silently skipped while keeping the
+    pending entry intact.  A second ``#EXTINF`` before a URL discards the first
+    entry with a warning.  A trailing ``#EXTINF`` at end-of-file with no URL is
+    also discarded.
 
     Adding support for a new directive requires only a new ``elif`` branch here;
     no other code needs to change.
@@ -714,6 +715,11 @@ def iter_m3u_entries(lines):
             if pending is not None:
                 pending.setdefault("vlc_opts", []).append(line[len("#EXTVLCOPT:"):])
             # else: #EXTVLCOPT outside an entry — silently skip
+
+        elif line.startswith("#KODIPROP:"):
+            if pending is not None:
+                pending.setdefault("kodi_props", []).append(line[len("#KODIPROP:"):])
+            # else: #KODIPROP outside an entry — silently skip
 
         elif pending is not None and line.startswith(("http", "rtsp", "rtp", "udp")):
             pending["url"] = normalize_stream_url(line) if line.startswith("udp") else line
@@ -1439,6 +1445,11 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
                 or str(_attrs.get("stream_type", "")).lower() == "radio_streams"
             )
 
+            custom_properties = dict(_attrs)
+            for tag_key in ("vlc_opts", "kodi_props"):
+                if tag_key in stream_info:
+                    custom_properties[tag_key] = stream_info[tag_key]
+
             stream_props = {
                 "name": name,
                 "url": url,
@@ -1447,7 +1458,7 @@ def process_m3u_batch_direct(account_id, batch, groups, hash_keys, compiled_filt
                 "m3u_account": account,
                 "channel_group_id": int(groups.get(group_title)),
                 "stream_hash": stream_hash,
-                "custom_properties": {**_attrs, "vlc_opts": stream_info["vlc_opts"]} if "vlc_opts" in stream_info else _attrs,
+                "custom_properties": custom_properties,
                 "is_adult": parse_is_adult(_attrs.get("is_adult", 0)),
                 "is_stale": False,
                 "stream_id": provider_stream_id,
